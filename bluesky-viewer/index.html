@@ -143,9 +143,11 @@ body:has(.home) nav { display: none; }
 .tree .avatar { width: 24px; height: 24px; }
 .tree .post-body { padding: 8px 0 2px; }
 .tree .byline { min-height: 24px; padding: 0; }
-.tree .children { margin-left: 27px; border-left: 2px solid var(--border); }
+.children { margin-left: 27px; border-left: 2px solid var(--border); }
 .tree .children .post { padding-left: 10px; }
-.tree .children .children { margin-left: 21px; }
+.children .children { margin-left: 21px; }
+/* From the seventh level down, replies stop moving right, so their text stays readable. */
+.children .children .children .children .children .children .children { margin-left: 0; border-left: 0; }
 .tree .more-replies { padding: 4px 16px 8px 12px; font-size: 13.1px; }
 
 .embed { margin-top: 10px; }
