@@ -325,6 +325,13 @@ function repliesOf(post) {
     pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
 }
 
+// Nothing says where in a thread a deleted post was, so replies to it are shown under the thread's first post.
+function repliesToDeletedPosts(openedPost) {
+  if (!wholeThreadUris.has(openedPost.uri)) return [];
+  return [...postsByUri.values()].filter(post =>
+    parentUriOf(post) && !postsByUri.has(parentUriOf(post)) && rootUriOf(post) === openedPost.uri);
+}
+
 // Blocked replies are still counted, so a higher count than we have means there may be more to load.
 function mayHaveMoreReplies(post) {
   const [listKey] = replyList(post);
@@ -335,7 +342,7 @@ function mayHaveMoreReplies(post) {
 // The posts on a thread's screen: its ancestors, the opened post, and its replies in the current view.
 function postsShownWith(openedPost) {
   const replyTree = post => [post, ...repliesOf(post).flatMap(replyTree)];
-  const replies = repliesOf(openedPost).flatMap(isTreeView ? replyTree : replyChain);
+  const replies = [...repliesOf(openedPost), ...repliesToDeletedPosts(openedPost)].flatMap(isTreeView ? replyTree : replyChain);
   return [...ancestorsOf(openedPost).ancestors, openedPost, ...replies];
 }
 
@@ -976,6 +983,10 @@ function Replies({ post }) {
   const Reply = isTreeView ? ReplyTree : ReplyChain;
   return html`<div class="replies">
     ${repliesOf(post).map(reply => html`<section key=${reply.uri} class=${isTreeView ? 'tree' : ''}><${Reply} post=${reply} /></section>`)}
+    ${repliesToDeletedPosts(post).map(reply => html`<section key=${reply.uri} class=${isTreeView ? 'tree' : ''}>
+      <div class="placeholder">Deleted or unavailable post</div>
+      <${Reply} post=${reply} />
+    </section>`)}
     <${NextPage} list=${replyList(post)} failureTitle="Couldn't load hidden replies"><${MissingRepliesNote} post=${post} /><//>
   </div>`;
 }
