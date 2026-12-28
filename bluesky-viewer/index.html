@@ -561,13 +561,19 @@ function renderAnchorPost(post, hasAncestors) {
     </div>
     ${renderPostContent(post)}
     <div class="anchor-date">${formatFullDate(post.indexedAt)}</div>
-    <div class="stats">
-      <span><b>${compactNumber.format(post.repostCount)}</b> ${post.repostCount === 1 ? 'repost' : 'reposts'}</span>
-      <a href="${postPath(post)}/quotes"><b>${compactNumber.format(post.quoteCount)}</b> ${post.quoteCount === 1 ? 'quote' : 'quotes'}</a>
-      <span><b>${compactNumber.format(post.likeCount)}</b> ${post.likeCount === 1 ? 'like' : 'likes'}</span>
-    </div>
+    ${renderStats(post)}
     ${renderActions(post, 22)}
   </article>`;
+}
+
+function renderStats(post) {
+  const { repostCount, quoteCount, likeCount } = post;
+  if (repostCount + quoteCount + likeCount === 0) return null;
+  return html`<div class="stats">
+    ${repostCount > 0 && html`<span><b>${compactNumber.format(repostCount)}</b> ${repostCount === 1 ? 'repost' : 'reposts'}</span>`}
+    ${quoteCount > 0 && html`<a href="${postPath(post)}/quotes"><b>${compactNumber.format(quoteCount)}</b> ${quoteCount === 1 ? 'quote' : 'quotes'}</a>`}
+    ${likeCount > 0 && html`<span><b>${compactNumber.format(likeCount)}</b> ${likeCount === 1 ? 'like' : 'likes'}</span>`}
+  </div>`;
 }
 
 function renderAncestor(ancestor, index) {
