@@ -489,6 +489,8 @@ async function loadAncestors(post) {
       await loadThreadView(uri);
     } catch (error) {
       if (error.cause !== 'NotFound') throw error;
+      // Nothing says what a deleted post replied to, but every reply names the thread's first post.
+      await loadPosts([rootUriOf(post)]);
       return;
     }
   }
@@ -983,6 +985,7 @@ function Thread({ screen }) {
   const { actor, postKey } = screen.route;
   const post = postsByUri.get(postUri(actor, postKey));
   const isIncomplete = !post || ancestorsOf(post).missingUri;
+  const firstPost = post && isIncomplete && postsByUri.get(rootUriOf(post));
   const toggleTreeView = () => {
     isTreeView = !isTreeView;
     if (post) checkForHiddenReplies(postsShownWith(post));
@@ -992,6 +995,7 @@ function Thread({ screen }) {
     <${Header} title="Post">
       <button class="icon-button" onClick=${toggleTreeView} title=${isTreeView ? 'Show as list' : 'Show as tree'}><${Icon} name="options" size="20" /></button>
     <//>
+    ${firstPost && html`<${Post} key=${firstPost.uri} post=${firstPost} />`}
     ${isIncomplete && html`<${NextPage} list=${openedThread(actor, postKey)} loadingCount=${1} failureTitle="Couldn't load this post">
       <div class="placeholder">Deleted or unavailable post</div>
     <//>`}
