@@ -227,6 +227,8 @@ const HLS_PLAYER_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.ligh
 const MAX_POSTS_PER_REQUEST = 25;
 const BACKLINKS_PER_PAGE = 100;
 const FEED_POSTS_PER_PAGE = 30;
+// Threads up to this size load whole. Bigger ones load as you scroll.
+const MAX_POSTS_IN_WHOLE_THREAD = 500;
 // Above this many replies Bluesky shortens the list, so a missing reply no longer means it is hidden.
 const MAX_REPLIES_FROM_BLUESKY = 200;
 const MAX_PARENTS_FROM_BLUESKY = 100;
@@ -236,6 +238,7 @@ const HEADER_HEIGHT_PX = 52;
 const TOAST_DURATION_MS = 2000;
 
 const REPLY_SOURCE = 'app.bsky.feed.post:reply.parent.uri';
+const THREAD_SOURCE = 'app.bsky.feed.post:reply.root.uri';
 const QUOTE_SOURCES = ['app.bsky.feed.post:embed.record.uri', 'app.bsky.feed.post:embed.record.record.uri'];
 const SENSITIVE_LABELS = ['porn', 'sexual', 'nudity', 'graphic-media', 'gore'];
 const PROFILE_TABS = {
@@ -268,6 +271,8 @@ const lightbox = document.querySelector('dialog');
 const postsByUri = new Map();
 const replyUrisByParent = new Map();
 const unavailableUris = new Set();
+// The first posts of threads that are completely loaded.
+const wholeThreadUris = new Set();
 // The replies Bluesky itself lists under a post, or null if it shortened the list.
 const listedReplyUrisByParent = new Map();
 const urisWithBlockedParent = new Set();
@@ -316,12 +321,42 @@ function parentUriOf(post) {
   return post.record.reply?.parent.uri;
 }
 
+function rootUriOf(post) {
+  return post.record.reply?.root.uri ?? post.uri;
+}
+
 function repliesOf(post) {
   const replies = [...replyUrisByParent.get(post.uri) ?? []].map(uri => postsByUri.get(uri));
   const pageNumber = reply => pageNumberByReplyUri.get(reply.uri) ?? 0;
   const isBySameAuthor = reply => reply.author.did === post.author.did;
   return replies.sort((a, b) =>
     pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
+}
+
+// The posts on a thread's screen: its ancestors, the opened post, and its replies in the current view.
+function postsShownWith(openedPost) {
+  const replyTree = post => [post, ...repliesOf(post).flatMap(replyTree)];
+  const replies = repliesOf(openedPost).flatMap(isTreeView ? replyTree : replyChain);
+  return [...ancestorsOf(openedPost).ancestors, openedPost, ...replies];
+}
+
+// Like Bluesky's default view: each reply is followed by its top reply, and so on down.
+function replyChain(post) {
+  const chain = [post];
+  for (let next = repliesOf(post)[0]; next; next = repliesOf(next)[0]) chain.push(next);
+  return chain;
+}
+
+// Climbs as far as posts are loaded. missingUri is the next parent up, if there is one.
+function ancestorsOf(post) {
+  const ancestors = [];
+  let missingUri = parentUriOf(post);
+  while (postsByUri.has(missingUri)) {
+    const ancestor = postsByUri.get(missingUri);
+    ancestors.unshift(ancestor);
+    missingUri = parentUriOf(ancestor);
+  }
+  return { ancestors, missingUri };
 }
 
 function isHiddenReply(post) {
@@ -363,10 +398,11 @@ async function fetchJson(baseUrl, method, parameters) {
 }
 
 async function fetchBacklinks(subject, source, position) {
-  const { records, cursor } = await fetchJson(CONSTELLATION_API, 'blue.microcosm.links.getBacklinks', {
+  const { total, records, cursor } = await fetchJson(CONSTELLATION_API, 'blue.microcosm.links.getBacklinks', {
     subject, source, limit: BACKLINKS_PER_PAGE, cursor: position,
   });
   return {
+    total,
     uris: records.map(({ did, collection, rkey }) => `at://${did}/${collection}/${rkey}`),
     nextPosition: cursor ?? undefined,
   };
@@ -414,13 +450,46 @@ function loadThreadView(uri) {
 }
 
 async function loadThread(actor, postKey) {
-  const post = await loadThreadView(postUri(actor, postKey));
+  const knownPost = postsByUri.get(postUri(actor, postKey));
+  const post = knownPost && wholeThreadUris.has(rootUriOf(knownPost)) ? knownPost : await loadThreadView(postUri(actor, postKey));
   didsByHandle.set(actor, post.author.did);
   await Promise.all([loadAncestors(post), loadNextPage(...replyList(post))]);
+  loadInBackground(checkForHiddenReplies(postsShownWith(post)));
 }
 
-// Bluesky stops at the first blocked parent, so carry on from that post as if it had been opened directly.
+// Constellation can list every post in a thread at once, so they all load in parallel, blocked or not.
+// Returns false if the thread is too big for that.
+function loadWholeThread(rootUri) {
+  return loadOnce(`whole thread ${rootUri}`, async () => {
+    let page = await fetchBacklinks(rootUri, THREAD_SOURCE);
+    if (page.total > MAX_POSTS_IN_WHOLE_THREAD) return false;
+
+    const loads = [loadPosts([rootUri, ...page.uris])];
+    while (page.nextPosition) {
+      page = await fetchBacklinks(rootUri, THREAD_SOURCE, page.nextPosition);
+      loads.push(loadPosts(page.uris));
+    }
+    await Promise.all(loads);
+    wholeThreadUris.add(rootUri);
+    return true;
+  });
+}
+
+// Asks Bluesky which replies it lists under each post. One answer covers several levels, so start from the top.
+async function checkForHiddenReplies(posts) {
+  const isUnchecked = uri => replyUrisByParent.has(uri) && !listedReplyUrisByParent.has(uri);
+  let topmostPosts;
+  do {
+    const uncheckedPosts = posts.filter(post => isUnchecked(post.uri));
+    topmostPosts = uncheckedPosts.filter(post => !uncheckedPosts.some(other => other.uri === parentUriOf(post)));
+    await Promise.all(topmostPosts.map(post => loadThreadView(post.uri)));
+  } while (topmostPosts.length > 0);
+}
+
+// In threads too big to load whole, Bluesky stops at the first blocked parent, so carry on from that post
+// as if it had been opened directly.
 async function loadAncestors(post) {
+  await loadWholeThread(rootUriOf(post)).catch(error => console.error('Could not load the whole thread', { error }));
   for (let uri = parentUriOf(post); uri; uri = parentUriOf(postsByUri.get(uri))) {
     if (postsByUri.has(uri)) continue;
     try {
@@ -469,6 +538,8 @@ async function loadNextPage(listKey, loadPage) {
 
 function replyList(post) {
   return [`replies ${post.uri}`, async (cursor = { pageNumber: 0 }) => {
+    if (await loadWholeThread(rootUriOf(post))) return undefined;
+
     const { uris, nextPosition } = await fetchBacklinks(post.uri, REPLY_SOURCE, cursor.position);
     const newUris = uris.filter(uri => !postsByUri.has(uri));
     for (const uri of newUris) pageNumberByReplyUri.set(uri, cursor.pageNumber);
@@ -914,11 +985,12 @@ function Home() {
 let isTreeView = false;
 
 function Thread({ screen }) {
+  const post = postsByUri.get(postUri(screen.route.actor, screen.route.postKey));
   const toggleTreeView = () => {
     isTreeView = !isTreeView;
+    if (post) loadInBackground(checkForHiddenReplies(postsShownWith(post)));
     drawSoon();
   };
-  const post = postsByUri.get(postUri(screen.route.actor, screen.route.postKey));
   return html`
     <${Header} title="Post">
       <button class="icon-button" onClick=${toggleTreeView} title=${isTreeView ? 'Show as list' : 'Show as tree'}><${Icon} name="options" size="20" /></button>
@@ -931,16 +1003,10 @@ function Thread({ screen }) {
 }
 
 function Ancestors({ post }) {
-  const ancestors = [];
-  let uri = parentUriOf(post);
-  while (postsByUri.has(uri)) {
-    const ancestor = postsByUri.get(uri);
-    ancestors.unshift(ancestor);
-    uri = parentUriOf(ancestor);
-  }
+  const { ancestors, missingUri } = ancestorsOf(post);
   return html`
-    ${uri && (unavailableUris.has(uri) ? html`<div class="placeholder">Deleted or unavailable post</div>` : html`<${Spinner} />`)}
-    ${ancestors.map((ancestor, index) => html`<${Post} key=${ancestor.uri} post=${ancestor} lineAbove=${index > 0 || uri} lineBelow=${true} />`)}`;
+    ${missingUri && (unavailableUris.has(missingUri) ? html`<div class="placeholder">Deleted or unavailable post</div>` : html`<${Spinner} />`)}
+    ${ancestors.map((ancestor, index) => html`<${Post} key=${ancestor.uri} post=${ancestor} lineAbove=${index > 0 || Boolean(missingUri)} lineBelow=${true} />`)}`;
 }
 
 function Replies({ post }) {
@@ -957,11 +1023,8 @@ function MissingRepliesNote({ post }) {
   return html`<p class="note">${pluralize(missingCount, 'reply', 'replies')} couldn't be found. Usually the account was suspended or the post was deleted.</p>`;
 }
 
-// Like Bluesky's default view: each reply is followed by its top reply, and so on down.
 function ReplyChain({ post }) {
-  const chain = [post];
-  for (let next = repliesOf(post)[0]; next; next = repliesOf(next)[0]) chain.push(next);
-
+  const chain = replyChain(post);
   const lastPost = chain.at(-1);
   return html`
     ${chain.map((chainPost, index) => html`<${Post} key=${chainPost.uri} post=${chainPost}
