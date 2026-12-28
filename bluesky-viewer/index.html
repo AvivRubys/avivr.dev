@@ -270,7 +270,6 @@ const lightbox = document.querySelector('dialog');
 // Everything that was loaded stays here until the page is reloaded. Screens are drawn from it, as far as it goes.
 const postsByUri = new Map();
 const replyUrisByParent = new Map();
-const unavailableUris = new Set();
 // The first posts of threads that are completely loaded.
 const wholeThreadUris = new Set();
 // The replies Bluesky itself lists under a post, or null if it shortened the list.
@@ -401,6 +400,7 @@ async function fetchJson(baseUrl, method, parameters) {
   if (response.ok) return response.json();
 
   const body = await response.json().catch(() => ({}));
+  if (body.error === 'NotFound') throw new ApiError(body.error, 'Post not found');
   throw new ApiError(body.error, body.message ?? `The server answered with status ${response.status}`);
 }
 
@@ -443,7 +443,6 @@ function loadPosts(uris) {
 async function loadPostChunk(uris) {
   const { posts } = await fetchJson(BLUESKY_API, 'app.bsky.feed.getPosts', { uris });
   addPosts(posts);
-  for (const uri of uris) if (!postsByUri.has(uri)) unavailableUris.add(uri);
 }
 
 function loadThreadView(uri) {
@@ -454,14 +453,6 @@ function loadThreadView(uri) {
     addThreadView(thread);
     return thread.post;
   });
-}
-
-async function loadThread(actor, postKey) {
-  const knownPost = postsByUri.get(postUri(actor, postKey));
-  const post = knownPost && wholeThreadUris.has(rootUriOf(knownPost)) ? knownPost : await loadThreadView(postUri(actor, postKey));
-  didsByHandle.set(actor, post.author.did);
-  await Promise.all([loadAncestors(post), loadNextPage(...replyList(post))]);
-  loadInBackground(checkForHiddenReplies(postsShownWith(post)));
 }
 
 // Constellation can list every post in a thread at once, so they all load in parallel, blocked or not.
@@ -503,18 +494,9 @@ async function loadAncestors(post) {
       await loadThreadView(uri);
     } catch (error) {
       if (error.code !== 'NotFound') throw error;
-      unavailableUris.add(uri);
-      drawSoon();
       return;
     }
   }
-}
-
-function loadProfile(actor) {
-  return loadOnce(`profile ${actor}`, async () => {
-    profilesByActor.set(actor, await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor }));
-    drawSoon();
-  });
 }
 
 async function resolveDid(actor) {
@@ -528,9 +510,10 @@ async function resolveDid(actor) {
 
 async function loadNextPage(listKey, loadPage) {
   const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
-  if (progress.kind !== 'idle') return;
+  if (progress.kind === 'loading' || progress.kind === 'done') return;
 
   progressByKey.set(listKey, { kind: 'loading' });
+  drawSoon();
   try {
     const cursor = await loadPage(progress.cursor);
     progressByKey.set(listKey, cursor ? { kind: 'idle', cursor } : { kind: 'done' });
@@ -542,6 +525,24 @@ async function loadNextPage(listKey, loadPage) {
 }
 
 // Each list below is a key and a function that loads one page and returns where the next one starts, if any.
+// An opened thread and a profile have a single page, so they load, fail and retry the same way.
+
+function openedThread(actor, postKey) {
+  return [`thread ${actor} ${postKey}`, async () => {
+    const knownPost = postsByUri.get(postUri(actor, postKey));
+    const post = knownPost && wholeThreadUris.has(rootUriOf(knownPost)) ? knownPost : await loadThreadView(postUri(actor, postKey));
+    didsByHandle.set(actor, post.author.did);
+    await Promise.all([loadAncestors(post), loadNextPage(...replyList(post))]);
+    loadInBackground(checkForHiddenReplies(postsShownWith(post)));
+  }];
+}
+
+function openedProfile(actor, tab) {
+  return [`profile ${actor}`, async () => {
+    loadNextPage(...authorFeedList(actor, tab));
+    profilesByActor.set(actor, await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor }));
+  }];
+}
 
 function replyList(post) {
   return [`replies ${post.uri}`, async (cursor = { pageNumber: 0 }) => {
@@ -683,10 +684,7 @@ function NextPage({ list: [listKey, loadPage], failureTitle, failureFallback, ch
   if (progress.kind === 'done') return children;
   if (progress.kind === 'failed' && failureFallback) return failureFallback;
   if (progress.kind === 'failed') {
-    const retry = () => {
-      progressByKey.set(listKey, { kind: 'idle', cursor: progress.cursor });
-      drawSoon();
-    };
+    const retry = () => loadNextPage(listKey, loadPage);
     return html`<div class="note">${failureTitle} (${progress.message}). <button class="link-button" onClick=${retry}>Try again</button></div>`;
   }
   return html`<${WhenNearScreen} load=${() => loadNextPage(listKey, loadPage)}><${Spinner} /><//>`;
@@ -699,16 +697,6 @@ function Header({ title, children }) {
     <h1>${title}</h1>
     ${children}
   </header>`;
-}
-
-function ScreenError({ screen }) {
-  const retry = () => {
-    screen.error = undefined;
-    loadScreen(screen);
-    drawSoon();
-  };
-  return html`<div class="placeholder">${screen.error.code === 'NotFound' ? 'Post not found' : screen.error.message}</div>
-    <p class="note"><button class="secondary-button" onClick=${retry}>Try again</button></p>`;
 }
 
 // ---------- Components: posts ----------
@@ -996,7 +984,9 @@ function Home() {
 let isTreeView = false;
 
 function Thread({ screen }) {
-  const post = postsByUri.get(postUri(screen.route.actor, screen.route.postKey));
+  const { actor, postKey } = screen.route;
+  const post = postsByUri.get(postUri(actor, postKey));
+  const isIncomplete = !post || ancestorsOf(post).missingUri;
   const toggleTreeView = () => {
     isTreeView = !isTreeView;
     if (post) loadInBackground(checkForHiddenReplies(postsShownWith(post)));
@@ -1006,8 +996,9 @@ function Thread({ screen }) {
     <${Header} title="Post">
       <button class="icon-button" onClick=${toggleTreeView} title=${isTreeView ? 'Show as list' : 'Show as tree'}><${Icon} name="options" size="20" /></button>
     <//>
-    ${!post && !screen.error && html`<${Spinner} />`}
-    ${screen.error && html`<${ScreenError} screen=${screen} />`}
+    ${isIncomplete && html`<${NextPage} list=${openedThread(actor, postKey)} failureTitle="Couldn't load this post">
+      <div class="placeholder">Deleted or unavailable post</div>
+    <//>`}
     ${post && html`<${Ancestors} post=${post} />
       <${OpenedPost} key=${post.uri} post=${post} hasAncestors=${Boolean(parentUriOf(post))} />
       <${Replies} post=${post} />`}`;
@@ -1015,9 +1006,8 @@ function Thread({ screen }) {
 
 function Ancestors({ post }) {
   const { ancestors, missingUri } = ancestorsOf(post);
-  return html`
-    ${missingUri && (unavailableUris.has(missingUri) ? html`<div class="placeholder">Deleted or unavailable post</div>` : html`<${Spinner} />`)}
-    ${ancestors.map((ancestor, index) => html`<${Post} key=${ancestor.uri} post=${ancestor} lineAbove=${index > 0 || Boolean(missingUri)} lineBelow=${true} />`)}`;
+  return ancestors.map((ancestor, index) =>
+    html`<${Post} key=${ancestor.uri} post=${ancestor} lineAbove=${index > 0 || Boolean(missingUri)} lineBelow=${true} />`);
 }
 
 function Replies({ post }) {
@@ -1071,9 +1061,12 @@ function Profile({ screen }) {
     screen.profileTab = filter;
     drawSoon();
   };
-  if (screen.error) return html`<${Header} title="Profile" /><${ScreenError} screen=${screen} />`;
+  if (!profile) {
+    return html`<${Header} title="Profile" />
+      <${NextPage} list=${openedProfile(actor, screen.profileTab)} failureTitle="Couldn't load this profile" />`;
+  }
   return html`<${Header} title="Profile" />
-    ${profile ? html`<${ProfileDetails} profile=${profile} />` : html`<${Spinner} />`}
+    <${ProfileDetails} profile=${profile} />
     <div class="tabs" role="tablist">
       ${Object.entries(PROFILE_TABS).map(([filter, name]) =>
         html`<button role="tab" aria-selected=${String(filter === screen.profileTab)} onClick=${() => openTab(filter)}><span>${name}</span></button>`)}
@@ -1200,7 +1193,8 @@ function openCurrentScreen() {
   };
   screensByKey.set(screenKey, currentScreen);
 
-  if (!visitedScreen) loadScreen(currentScreen);
+  const { kind, actor, postKey } = currentScreen.route;
+  if (kind === 'thread') loadNextPage(...openedThread(actor, postKey));
   window.scrollTo(0, 0);
   draw();
   if (visitedScreen) window.scrollTo(0, visitedScreen.scrollY);
@@ -1215,18 +1209,6 @@ function parseRoute(path) {
   if (page !== 'post' || !postKey) return { kind: 'unsupported' };
   if (!subpage) return { kind: 'thread', actor, postKey };
   return subpage === 'quotes' ? { kind: 'quotes', actor, postKey } : { kind: 'unsupported' };
-}
-
-async function loadScreen(screen) {
-  const { kind, actor, postKey } = screen.route;
-  try {
-    if (kind === 'thread') await loadThread(actor, postKey);
-    if (kind === 'profile') await loadProfile(actor);
-  } catch (error) {
-    console.error('Could not load screen', { route: screen.route, error });
-    screen.error = error;
-    drawSoon();
-  }
 }
 
 // ---------- Interaction ----------
