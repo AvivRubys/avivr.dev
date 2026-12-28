@@ -214,6 +214,12 @@ import { html, render, useEffect, useMemo, useRef, useState } from 'https://cdn.
 const BLUESKY_API = 'https://public.api.bsky.app/xrpc';
 // Bluesky silently leaves blocked replies out. Constellation indexes every public reply, so it can list them.
 const CONSTELLATION_API = 'https://constellation.microcosm.blue/xrpc';
+// Volunteer-run servers that replay every post of the last 72 hours, including those deleted since. Tried in order.
+const REPLAY_URLS = ['wss://nyc.firehose.stream/subscribe', 'wss://sfo.firehose.stream/subscribe', 'wss://london.firehose.stream/subscribe'];
+const REPLAY_WINDOW_MS = 72 * 60 * 60 * 1000;
+const REPLAY_HEAD_START_MS = 2000;
+// It normally answers within a second.
+const REPLAY_TIMEOUT_MS = 3000;
 const HLS_PLAYER_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.light.mjs';
 
 const MAX_POSTS_PER_REQUEST = 25;
@@ -319,13 +325,17 @@ function rootUriOf(post) {
   return post.record.reply?.root.uri ?? post.uri;
 }
 
+function postsInThread(rootUri) {
+  return [...postsByUri.values()].filter(post => rootUriOf(post) === rootUri);
+}
+
 // Needs only the post's address, so it also works for deleted posts.
 function repliesOf({ uri: parentUri }) {
   const replies = [...replyUrisByParent.get(parentUri) ?? []].map(uri => postsByUri.get(uri));
   const pageNumber = reply => pageNumberByReplyUri.get(reply.uri) ?? 0;
   const isBySameAuthor = reply => parentUri.startsWith(`at://${reply.author.did}/`);
   return replies.sort((a, b) =>
-    pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
+    Boolean(a.isDeleted) - Boolean(b.isDeleted) || pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
 }
 
 // Nothing says where in a thread a deleted post was, so they are shown under the thread's first post.
@@ -338,7 +348,7 @@ function deletedPostUris(openedPost) {
 
 // Blocked replies are still counted, so a higher count than we have means there may be more to load.
 function missingReplyCount(post) {
-  return post.replyCount - repliesOf(post).length;
+  return post.replyCount - repliesOf(post).filter(reply => !reply.isDeleted).length;
 }
 
 function mayHaveMoreReplies(post) {
@@ -375,6 +385,7 @@ function ancestorsOf(post) {
 }
 
 function isHiddenReply(post) {
+  if (post.isDeleted) return false;
   return urisWithBlockedParent.has(post.uri) || listedReplyUrisByParent.get(parentUriOf(post))?.has(post.uri) === false;
 }
 
@@ -446,6 +457,70 @@ async function loadPostChunk(uris) {
   addPosts(posts);
 }
 
+// A recovered post names its parent, so it takes its old place. That parent may be deleted too.
+async function recoverDeletedPosts(uris) {
+  const knownUris = [...new Set(uris)].filter(Boolean);
+  // A post that just hasn't loaded yet is not deleted.
+  await loadPosts(knownUris);
+  const missingUris = knownUris.filter(uri => !postsByUri.has(uri));
+  if (missingUris.length === 0) return;
+
+  const recoveredPosts = (await Promise.all(missingUris.map(recoverDeletedPost))).filter(Boolean);
+  addPosts(recoveredPosts);
+  await recoverDeletedPosts(recoveredPosts.map(parentUriOf));
+}
+
+function recoverDeletedPost(uri) {
+  return loadOnce(`deleted post ${uri}`, async () => {
+    const [, , did, , postKey] = uri.split('/');
+    if (!isInReplayWindow(uri)) return undefined;
+
+    // Without a profile, the account is closed or suspended. Those posts stay unavailable.
+    await loadProfile(did);
+    for (const replayUrl of REPLAY_URLS) {
+      const commit = await replayPost(replayUrl, did, postKey);
+      if (commit) return deletedPost(uri, commit, profilesByActor.get(did));
+    }
+  }).catch(error => console.error('Could not recover a deleted post', { uri, error }));
+}
+
+function deletedPost(uri, { cid, record }, author) {
+  return {
+    uri, cid, record, author, indexedAt: record.createdAt, isDeleted: true,
+    replyCount: 0, repostCount: 0, quoteCount: 0, likeCount: 0,
+  };
+}
+
+function isInReplayWindow(uri) {
+  const date = dateFromPostKey(uri.split('/').at(-1));
+  return date !== null && Date.now() - date < REPLAY_WINDOW_MS;
+}
+
+function openReplay(replayUrl, dids, startPostKey) {
+  const url = new URL(replayUrl);
+  for (const did of dids) url.searchParams.append('wantedDids', did);
+  url.searchParams.set('wantedCollections', 'app.bsky.feed.post');
+  url.searchParams.set('cursor', (dateFromPostKey(startPostKey) - REPLAY_HEAD_START_MS) * 1000);
+  return new WebSocket(url);
+}
+
+function replayPost(replayUrl, did, postKey) {
+  return new Promise(resolve => {
+    const socket = openReplay(replayUrl, [did], postKey);
+    const timer = setTimeout(() => socket.close(), REPLAY_TIMEOUT_MS);
+    socket.onclose = () => {
+      clearTimeout(timer);
+      resolve(undefined);
+    };
+    socket.onmessage = ({ data }) => {
+      const { commit } = JSON.parse(data);
+      if (commit?.rkey !== postKey || commit.operation !== 'create') return;
+      resolve(commit);
+      socket.close();
+    };
+  });
+}
+
 function threadViewKey(uri, depth) {
   return `thread ${uri} ${depth}`;
 }
@@ -474,13 +549,14 @@ function loadWholeThread(rootUri) {
     }
     await Promise.all(loads);
     wholeThreadUris.add(rootUri);
+    loadInBackground(recoverDeletedPosts(postsInThread(rootUri).map(parentUriOf)));
     return true;
   });
 }
 
 // Asks Bluesky which replies it lists under each post, to find out which ones it hides.
 function checkForHiddenReplies(posts) {
-  const isUnchecked = post => replyUrisByParent.has(post.uri) && !listedReplyUrisByParent.has(post.uri);
+  const isUnchecked = post => !post.isDeleted && replyUrisByParent.has(post.uri) && !listedReplyUrisByParent.has(post.uri);
   for (const post of posts.filter(isUnchecked)) loadInBackground(loadThreadView(post.uri));
 }
 
@@ -493,6 +569,8 @@ async function loadAncestors(post) {
       await loadThreadView(uri);
     } catch (error) {
       if (error.cause !== 'NotFound') throw error;
+      await recoverDeletedPosts([uri]);
+      if (postsByUri.has(uri)) continue;
       // Nothing says what a deleted post replied to, but every reply names the thread's first post.
       await loadPosts([rootUriOf(post)]);
       return;
@@ -504,8 +582,10 @@ async function loadAncestors(post) {
 async function loadRepliesToDeletedPost(actor, postKey) {
   await resolveDid(actor);
   const uri = postUri(actor, postKey);
-  const { uris } = await fetchBacklinks(uri, REPLY_SOURCE);
+  const [{ uris }] = await Promise.all([fetchBacklinks(uri, REPLY_SOURCE), recoverDeletedPosts([uri])]);
   await loadPosts(uris);
+  const recoveredPost = postsByUri.get(uri);
+  if (recoveredPost) await loadAncestors(recoveredPost);
   await loadPosts(repliesOf({ uri }).slice(0, 1).map(rootUriOf));
 }
 
@@ -549,6 +629,8 @@ function openedThread(actor, postKey) {
     const uri = postUri(actor, postKey);
     const knownPost = postsByUri.get(uri);
     const isWhole = knownPost && wholeThreadUris.has(rootUriOf(knownPost));
+    if (knownPost?.isDeleted) return loadRepliesToDeletedPost(actor, postKey);
+
     const threadView = isWhole ? undefined : loadThreadView(uri);
     // Without its replies, the post arrives several times sooner, and everything else can start loading.
     const post = knownPost ?? await loadThreadView(uri, 0).catch(error => {
@@ -579,7 +661,7 @@ function replyList(post) {
 
     const [{ uris, nextPosition }] = await Promise.all([
       fetchBacklinks(post.uri, REPLY_SOURCE, cursor.position),
-      listedReplyUrisByParent.has(post.uri) || loadThreadView(post.uri),
+      post.isDeleted || listedReplyUrisByParent.has(post.uri) || loadThreadView(post.uri),
     ]);
     const newUris = uris.filter(uri => !postsByUri.has(uri));
     for (const uri of newUris) pageNumberByReplyUri.set(uri, cursor.pageNumber);
@@ -759,6 +841,7 @@ function Byline({ post, isHidden, children }) {
 }
 
 function Actions({ post, iconSize }) {
+  if (post.isDeleted) return null;
   const count = value => (value > 0 ? compactNumber.format(value) : null);
   const blueskyUrl = `https://bsky.app${postPath(post)}`;
   const copyLink = async () => {
@@ -775,10 +858,22 @@ function Actions({ post, iconSize }) {
 }
 
 function PostContent({ post }) {
+  if (post.isDeleted) return html`<${DeletedContent} post=${post} />`;
   const { text, facets } = post.record;
   return html`
     ${text && html`<div class="post-text" dir="auto">${richText(text, facets)}</div>`}
     ${post.embed && html`<${Embed} embed=${post.embed} labels=${post.labels} />`}`;
+}
+
+// The author removed this, so it takes a tap to read. Authors who hide their posts from logged-out visitors stay hidden.
+function DeletedContent({ post: { record, author } }) {
+  const isForMembersOnly = author.labels?.some(label => label.val === '!no-unauthenticated');
+  if (isForMembersOnly) return html`<div class="embed placeholder">Deleted post. Its author only shows posts to people logged in to Bluesky.</div>`;
+  return html`<details class="media-warning embed">
+    <summary>Deleted post, tap to show</summary>
+    <div class="post-text" dir="auto">${richText(record.text, record.facets)}</div>
+    ${record.embed && html`<p class="note">It also had an attachment, which can't be shown.</p>`}
+  </details>`;
 }
 
 // Redraws only when something it shows has changed, which matters in threads with thousands of posts.
