@@ -1112,20 +1112,34 @@ function drawSoon() {
   isDrawScheduled = true;
   requestAnimationFrame(() => {
     isDrawScheduled = false;
-    drawInPlace();
+    const place = readingPlace();
+    draw();
+    returnToPlace(place);
   });
 }
 
-// Posts can arrive above the one being read, so scroll along with it instead of letting it jump.
-function drawInPlace() {
-  const { left, width } = column.getBoundingClientRect();
-  const topElements = document.elementsFromPoint(left + width / 2, HEADER_HEIGHT_PX + 1);
-  const topPost = topElements.map(element => element.closest('[data-uri]')).find(Boolean);
-  const topBefore = topPost?.getBoundingClientRect().top;
-  draw();
-  if (!topPost?.isConnected) return;
-  const movedBy = topPost.getBoundingClientRect().top - topBefore;
+// Posts can arrive above the one being read, or replace it, so a place is where each post from there down is.
+function readingPlace() {
+  return [...postElementsByUri()]
+    .map(([uri, element]) => ({ uri, top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom }))
+    .filter(({ bottom }) => bottom > HEADER_HEIGHT_PX);
+}
+
+function returnToPlace(place) {
+  const elementsByUri = postElementsByUri();
+  const post = place.find(({ uri }) => elementsByUri.has(uri));
+  if (!post) return;
+  const movedBy = elementsByUri.get(post.uri).getBoundingClientRect().top - post.top;
   if (movedBy !== 0) window.scrollBy(0, movedBy);
+}
+
+function postElementsByUri() {
+  const elementsByUri = new Map();
+  for (const element of column.querySelectorAll('[data-uri]')) {
+    // A feed can show a post twice. Only the first one counts.
+    if (!elementsByUri.has(element.dataset.uri)) elementsByUri.set(element.dataset.uri, element);
+  }
+  return elementsByUri;
 }
 
 // ---------- Navigation ----------
@@ -1140,7 +1154,7 @@ function navigateTo(path) {
 }
 
 function openCurrentScreen() {
-  if (currentScreen) currentScreen.scrollY = window.scrollY;
+  if (currentScreen) currentScreen.place = readingPlace();
   if (!history.state) {
     history.replaceState({ screenKey: `${Date.now()}-${Math.random()}`, isFirstScreen: !currentScreen }, '');
   }
@@ -1148,7 +1162,7 @@ function openCurrentScreen() {
   const { screenKey } = history.state;
   const visitedScreen = screensByKey.get(screenKey);
   currentScreen = visitedScreen ?? {
-    key: screenKey, route: parseRoute(location.pathname), scrollY: 0, isPlaced: false, profileTab: 'posts_and_author_threads',
+    key: screenKey, route: parseRoute(location.pathname), place: [], isPlaced: false, profileTab: 'posts_and_author_threads',
   };
   screensByKey.set(screenKey, currentScreen);
 
@@ -1156,7 +1170,7 @@ function openCurrentScreen() {
   if (kind === 'thread') loadNextPage(...openedThread(actor, postKey));
   window.scrollTo(0, 0);
   draw();
-  if (visitedScreen) window.scrollTo(0, visitedScreen.scrollY);
+  returnToPlace(currentScreen.place);
 }
 
 // Paths match bsky.app, so swapping the domain in a link opens the same page here.
