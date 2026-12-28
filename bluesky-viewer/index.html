@@ -298,8 +298,8 @@ function addPosts(posts) {
   drawSoon();
 }
 
-function addThreadView(thread) {
-  addPosts([...postsAbove(thread), ...postsBelow(thread, 0)]);
+function addThreadView(thread, depth) {
+  addPosts([...postsAbove(thread), ...postsBelow(thread, depth)]);
 }
 
 function postsAbove(node) {
@@ -308,13 +308,13 @@ function postsAbove(node) {
   return [...postsAbove(node.parent), node.parent.post];
 }
 
-function postsBelow(node, level) {
+function postsBelow(node, depth) {
   const replies = (node.replies ?? []).filter(reply => reply.post);
-  if (level < THREAD_VIEW_DEPTH) {
+  if (depth > 0) {
     const isListComplete = node.post.replyCount <= MAX_REPLIES_FROM_BLUESKY;
     listedReplyUrisByParent.set(node.post.uri, isListComplete ? new Set(replies.map(reply => reply.post.uri)) : null);
   }
-  return [node.post, ...replies.flatMap(reply => postsBelow(reply, level + 1))];
+  return [node.post, ...replies.flatMap(reply => postsBelow(reply, depth - 1))];
 }
 
 function parentUriOf(post) {
@@ -449,12 +449,12 @@ async function loadPostChunk(uris) {
   addPosts(posts);
 }
 
-function loadThreadView(uri) {
-  return loadOnce(`thread ${uri}`, async () => {
+function loadThreadView(uri, depth = THREAD_VIEW_DEPTH) {
+  return loadOnce(`thread ${uri} ${depth}`, async () => {
     const { thread } = await fetchJson(BLUESKY_API, 'app.bsky.feed.getPostThread', {
-      uri, depth: THREAD_VIEW_DEPTH, parentHeight: MAX_PARENTS_FROM_BLUESKY,
+      uri, depth, parentHeight: MAX_PARENTS_FROM_BLUESKY,
     });
-    addThreadView(thread);
+    addThreadView(thread, depth);
     return thread.post;
   });
 }
@@ -527,10 +527,14 @@ async function loadNextPage(listKey, loadPage) {
 
 function openedThread(actor, postKey) {
   return [`thread ${actor} ${postKey}`, async () => {
-    const knownPost = postsByUri.get(postUri(actor, postKey));
-    const post = knownPost && wholeThreadUris.has(rootUriOf(knownPost)) ? knownPost : await loadThreadView(postUri(actor, postKey));
+    const uri = postUri(actor, postKey);
+    const knownPost = postsByUri.get(uri);
+    const isWhole = knownPost && wholeThreadUris.has(rootUriOf(knownPost));
+    const replies = isWhole || loadThreadView(uri);
+    // Without its replies, the post arrives several times sooner, and everything else can start loading.
+    const post = knownPost ?? await loadThreadView(uri, 0);
     didsByHandle.set(actor, post.author.did);
-    await Promise.all([loadAncestors(post), loadNextPage(...replyList(post))]);
+    await Promise.all([replies, loadAncestors(post), loadNextPage(...replyList(post))]);
   }];
 }
 
