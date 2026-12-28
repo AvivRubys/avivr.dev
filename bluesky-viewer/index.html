@@ -210,14 +210,14 @@ dialog p { height: 80px; padding: 12px 24px; overflow: auto; text-align: center;
 </head>
 <body>
 <nav>
-  <a href="/" aria-label="Home"><svg width="32" height="28" viewBox="0 0 64 57"><path d="M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z"/></svg></a>
+  <a href="/" aria-label="Home"><svg width="32" height="28"><symbol id="logo" viewBox="0 0 64 57"><path d="M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z"/></symbol><use href="#logo"/></svg></a>
   <form><input name="link" placeholder="Paste a Bluesky link" aria-label="Bluesky link" autocomplete="off"></form>
 </nav>
 <main></main>
 <dialog><img alt=""><p></p></dialog>
 
 <script type="module">
-import { html, render, Component, useEffect, useRef, useState } from 'https://cdn.jsdelivr.net/npm/htm@3.1.1/preact/standalone.module.js';
+import { html, render, useEffect, useMemo, useRef, useState } from 'https://cdn.jsdelivr.net/npm/htm@3.1.1/preact/standalone.module.js';
 
 const BLUESKY_API = 'https://public.api.bsky.app/xrpc';
 // Bluesky silently leaves blocked replies out. Constellation indexes every public reply, so it can list them.
@@ -381,27 +381,19 @@ function blockedQuoteUris(post) {
 
 // ---------- Loading ----------
 
-class ApiError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
-
 async function fetchJson(baseUrl, method, parameters) {
-  const query = new URLSearchParams(
-    Object.entries(parameters)
-      .filter(([, value]) => value !== undefined)
-      .flatMap(([name, value]) => [value].flat().map(item => [name, item])),
-  );
-  const response = await fetch(`${baseUrl}/${method}?${query}`).catch(() => {
-    throw new ApiError('Unreachable', `Couldn't reach ${new URL(baseUrl).hostname}. The connection may be down, or this browser or preview blocks it`);
+  const url = new URL(`${baseUrl}/${method}`);
+  for (const [name, value] of Object.entries(parameters)) {
+    for (const item of [value ?? []].flat()) url.searchParams.append(name, item);
+  }
+  const response = await fetch(url).catch(() => {
+    throw new Error(`Couldn't reach ${url.hostname}. The connection may be down, or this browser or preview blocks it`);
   });
   if (response.ok) return response.json();
 
   const body = await response.json().catch(() => ({}));
-  if (body.error === 'NotFound') throw new ApiError(body.error, 'Post not found');
-  throw new ApiError(body.error, body.message ?? `The server answered with status ${response.status}`);
+  const message = body.error === 'NotFound' ? 'Post not found' : body.message;
+  throw new Error(message ?? `The server answered with status ${response.status}`, { cause: body.error });
 }
 
 async function fetchBacklinks(subject, source, position) {
@@ -493,7 +485,7 @@ async function loadAncestors(post) {
     try {
       await loadThreadView(uri);
     } catch (error) {
-      if (error.code !== 'NotFound') throw error;
+      if (error.cause !== 'NotFound') throw error;
       return;
     }
   }
@@ -645,28 +637,11 @@ function pathFromLink(link) {
 
 // ---------- Components: building blocks ----------
 
-// Skips redrawing a component whose properties are all the same, which matters in threads with thousands of posts.
-function memo(component) {
-  return class extends Component {
-    shouldComponentUpdate(nextProps) {
-      return Object.keys(nextProps).some(name => nextProps[name] !== this.props[name]);
-    }
-
-    render(props) {
-      return component(props);
-    }
-  };
-}
-
 function Icon({ name, size }) {
   return html`<svg width=${size} height=${size} viewBox="0 0 24 24"><path d=${ICON_PATHS[name]} /></svg>`;
 }
 
-function Spinner() {
-  return html`<div class="spinner"></div>`;
-}
-
-function WhenNearScreen({ load, children }) {
+function LoadingSpinner({ load }) {
   const element = useRef();
   // Runs after every draw, so a list that is still near the screen after one page loads the next.
   useEffect(() => {
@@ -676,7 +651,7 @@ function WhenNearScreen({ load, children }) {
     observer.observe(element.current);
     return () => observer.disconnect();
   });
-  return html`<div class="next-page" ref=${element}>${children}</div>`;
+  return html`<div class="spinner" ref=${element}></div>`;
 }
 
 function NextPage({ list: [listKey, loadPage], failureTitle, failureFallback, children }) {
@@ -687,7 +662,7 @@ function NextPage({ list: [listKey, loadPage], failureTitle, failureFallback, ch
     const retry = () => loadNextPage(listKey, loadPage);
     return html`<div class="note">${failureTitle} (${progress.message}). <button class="link-button" onClick=${retry}>Try again</button></div>`;
   }
-  return html`<${WhenNearScreen} load=${() => loadNextPage(listKey, loadPage)}><${Spinner} /><//>`;
+  return html`<${LoadingSpinner} load=${() => loadNextPage(listKey, loadPage)} />`;
 }
 
 function Header({ title, children }) {
@@ -743,20 +718,18 @@ function Actions({ post, iconSize }) {
   </div>`;
 }
 
-function PostContent({ post, unblockedQuote }) {
+function PostContent({ post }) {
   const { text, facets } = post.record;
   return html`
     ${text && html`<div class="post-text" dir="auto">${richText(text, facets)}</div>`}
-    ${post.embed && html`<${Embed} embed=${post.embed} labels=${post.labels} unblockedQuote=${unblockedQuote} />`}`;
+    ${post.embed && html`<${Embed} embed=${post.embed} labels=${post.labels} />`}`;
 }
 
-function Post({ post, lineAbove = false, lineBelow = false }) {
-  return html`<${PostRow} post=${post} lineAbove=${lineAbove} lineBelow=${lineBelow}
-    isHidden=${isHiddenReply(post)} unblockedQuote=${unblockedQuoteOf(post)} />`;
-}
-
-const PostRow = memo(({ post, lineAbove, lineBelow, isHidden, unblockedQuote }) => html`
-  <article class="post" data-path=${postPath(post)} data-uri=${post.uri}>
+// Redraws only when something it shows has changed, which matters in threads with thousands of posts.
+function Post({ post, lineAbove, lineBelow }) {
+  const isHidden = isHiddenReply(post);
+  const unblockedQuote = postsByUri.get(blockedQuoteUris(post)[0]);
+  return useMemo(() => html`<article class="post" data-path=${postPath(post)} data-uri=${post.uri}>
     <div class="gutter">
       <div class=${lineAbove ? 'line line-above' : 'line-space'}></div>
       <${Avatar} author=${post.author} />
@@ -764,13 +737,10 @@ const PostRow = memo(({ post, lineAbove, lineBelow, isHidden, unblockedQuote }) 
     </div>
     <div class="post-body">
       <${Byline} post=${post} isHidden=${isHidden} />
-      <${PostContent} post=${post} unblockedQuote=${unblockedQuote} />
+      <${PostContent} post=${post} />
       <${Actions} post=${post} iconSize="18" />
     </div>
-  </article>`);
-
-function unblockedQuoteOf(post) {
-  return postsByUri.get(blockedQuoteUris(post)[0]);
+  </article>`, [post, lineAbove, lineBelow, isHidden, unblockedQuote]);
 }
 
 function OpenedPost({ post, hasAncestors }) {
@@ -784,7 +754,7 @@ function OpenedPost({ post, hasAncestors }) {
       </div>
       ${isHiddenReply(post) && html`<${HiddenChip} />`}
     </div>
-    <${PostContent} post=${post} unblockedQuote=${unblockedQuoteOf(post)} />
+    <${PostContent} post=${post} />
     <div class="anchor-date">${formatFullDate(post.indexedAt)}</div>
     <${Stats} post=${post} />
     <${Actions} post=${post} iconSize="22" />
@@ -840,12 +810,12 @@ function descriptionText(description) {
   });
 }
 
-function Embed({ embed, labels = [], unblockedQuote }) {
+function Embed({ embed, labels = [] }) {
   const quote = quoteOf(embed);
   const media = embed.$type === 'app.bsky.embed.recordWithMedia#view' ? embed.media : !quote && embed;
   return html`
     ${media && html`<${Media} media=${media} labels=${labels} />`}
-    ${quote && html`<${Quote} quote=${quote} unblockedQuote=${unblockedQuote} />`}`;
+    ${quote && html`<${Quote} quote=${quote} />`}`;
 }
 
 function Media({ media, labels }) {
@@ -927,7 +897,8 @@ function gifAspectRatio(url) {
   return width && height ? { width, height } : undefined;
 }
 
-function Quote({ quote, unblockedQuote }) {
+function Quote({ quote }) {
+  const unblockedQuote = postsByUri.get(quote.uri);
   switch (quote.$type) {
     case 'app.bsky.embed.record#viewRecord':
       return html`<${QuotedPost} post=${{ ...quote, record: quote.value, embed: quote.embeds?.[0] }} isHidden=${false} />`;
@@ -971,7 +942,7 @@ function Home() {
   const input = useRef();
   useEffect(() => input.current.focus(), []);
   return html`<div class="home">
-    <svg width="64" height="57" viewBox="0 0 64 57"><path d=${document.querySelector('nav path').getAttribute('d')} /></svg>
+    <svg width="64" height="57"><use href="#logo" /></svg>
     <h1>Open a Bluesky thread</h1>
     <p>See the whole conversation, including posts hidden because people blocked each other or you.</p>
     <form>
