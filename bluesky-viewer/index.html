@@ -217,6 +217,7 @@ const HLS_PLAYER_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.ligh
 const MAX_POSTS_PER_REQUEST = 25;
 const BACKLINKS_PER_PAGE = 100;
 const FEED_POSTS_PER_PAGE = 30;
+const REQUEST_TIMEOUT_MS = 8000;
 // Threads up to this size load whole. Bigger ones load as you scroll.
 const MAX_POSTS_IN_WHOLE_THREAD = 500;
 // Above this many replies Bluesky shortens the list, so a missing reply no longer means it is hidden.
@@ -376,7 +377,7 @@ async function fetchJson(baseUrl, method, parameters) {
   for (const [name, value] of Object.entries(parameters)) {
     for (const item of [value ?? []].flat()) url.searchParams.append(name, item);
   }
-  const response = await fetch(url).catch(() => {
+  const response = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => {
     throw new Error(`Couldn't reach ${url.hostname}. The connection may be down, or this browser or preview blocks it`);
   });
   if (response.ok) return response.json();
@@ -461,10 +462,9 @@ function checkForHiddenReplies(posts) {
   for (const post of posts.filter(isUnchecked)) loadInBackground(loadThreadView(post.uri));
 }
 
-// In threads too big to load whole, Bluesky stops at the first blocked parent, so carry on from that post
-// as if it had been opened directly.
+// Bluesky stops at the first blocked parent, so carry on from that post as if it had been opened directly.
+// Usually loadWholeThread finds the rest first, and this ends early.
 async function loadAncestors(post) {
-  await loadWholeThread(rootUriOf(post)).catch(error => console.error('Could not load the whole thread', { error }));
   for (let uri = parentUriOf(post); uri; uri = parentUriOf(postsByUri.get(uri))) {
     if (postsByUri.has(uri)) continue;
     try {
