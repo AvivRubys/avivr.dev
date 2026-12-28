@@ -486,7 +486,7 @@ function recoverDeletedPost(uri) {
 
 function deletedPost(uri, { cid, record }, author) {
   return {
-    uri, cid, record, author, indexedAt: record.createdAt, isDeleted: true,
+    uri, cid, record, author, indexedAt: dateFromPostKey(uri.split('/').at(-1)), isDeleted: true,
     replyCount: 0, repostCount: 0, quoteCount: 0, likeCount: 0,
   };
 }
@@ -508,21 +508,59 @@ function replayStart(postKey) {
   return (dateFromPostKey(postKey) - REPLAY_HEAD_START_MS) * 1000;
 }
 
+// Returns null if the server sent something else, such as an error page.
+function parseReplayEvent(data) {
+  try {
+    const event = JSON.parse(data);
+    return Number.isFinite(event?.time_us) ? event : null;
+  } catch {
+    return null;
+  }
+}
+
+// Bluesky checks the posts it serves, but a replay passes on whatever an app sent.
+function isWellFormed(record) {
+  const { text, reply, facets = [] } = record ?? {};
+  const isFacetComplete = facet => Number.isInteger(facet?.index?.byteStart) && Number.isInteger(facet.index.byteEnd) && Array.isArray(facet.features);
+  return typeof text === 'string'
+    && (!reply || (typeof reply.parent?.uri === 'string' && typeof reply.root?.uri === 'string'))
+    && Array.isArray(facets) && facets.every(isFacetComplete);
+}
+
 function replayPost(replayUrl, did, postKey) {
   return new Promise((resolve, reject) => {
     const socket = openReplay(replayUrl, [did], replayStart(postKey));
-    const timer = setTimeout(() => socket.close(), REPLAY_TIMEOUT_MS);
-    socket.onclose = () => {
-      clearTimeout(timer);
-      reject(new Error(`${replayUrl} does not have the post`));
+    // A silent server can take a minute to confirm that the connection closed, so this doesn't wait for that.
+    const giveUp = () => {
+      reject(new Error(`${replayUrl} did not return the post`));
+      socket.close();
     };
+    setTimeout(giveUp, REPLAY_TIMEOUT_MS);
+    socket.onclose = giveUp;
     socket.onmessage = ({ data }) => {
-      const { commit } = JSON.parse(data);
-      if (commit?.rkey !== postKey || commit.operation !== 'create') return;
-      resolve(commit);
+      const event = parseReplayEvent(data);
+      if (!event) return giveUp();
+      if (event.commit?.rkey !== postKey || event.commit.operation !== 'create') return;
+      if (!isWellFormed(event.commit.record)) return giveUp();
+      resolve(event.commit);
       socket.close();
     };
   });
+}
+
+// Opens the first server that answers.
+async function connectToReplay(dids, startMicroseconds) {
+  for (const replayUrl of REPLAY_URLS) {
+    const socket = openReplay(replayUrl, dids, startMicroseconds);
+    const isOpen = await new Promise(resolve => {
+      socket.onopen = () => resolve(true);
+      socket.onclose = () => resolve(false);
+      setTimeout(() => resolve(false), REPLAY_TIMEOUT_MS);
+    });
+    if (isOpen) return socket;
+    socket.close();
+  }
+  throw new Error("The replay servers aren't answering right now");
 }
 
 function threadViewKey(uri, depth) {
@@ -679,20 +717,26 @@ function replyList(post) {
 function deletedReplySearch(rootUri) {
   return [`deleted replies ${rootUri}`, async (startMicroseconds = replayStart(rootUri.split('/').at(-1))) => {
     const dids = new Set(postsInThread(rootUri).map(post => post.author.did));
-    const socket = openReplay(REPLAY_URLS[0], dids, startMicroseconds);
+    const socket = await connectToReplay(dids, startMicroseconds);
     let reachedMicroseconds = startMicroseconds;
-    socket.onmessage = ({ data }) => {
-      const { did, commit, time_us } = JSON.parse(data);
-      reachedMicroseconds = time_us;
-      if (commit?.operation !== 'create' || commit.record.reply?.root.uri !== rootUri) return;
-      loadInBackground(recoverDeletedPosts([`at://${did}/${commit.collection}/${commit.rkey}`]));
-    };
-    await new Promise((resolve, reject) => {
-      socket.onerror = () => reject(new Error('The replay server is not available'));
+    await new Promise(resolve => {
       socket.onclose = resolve;
-      setTimeout(() => socket.close(), REPLY_SEARCH_DURATION_MS);
+      setTimeout(resolve, REPLY_SEARCH_DURATION_MS);
+      socket.onmessage = ({ data }) => {
+        const event = parseReplayEvent(data);
+        if (!event) return resolve();
+        const { did, commit, time_us } = event;
+        reachedMicroseconds = time_us;
+        if (commit?.operation !== 'create' || commit.record?.reply?.root?.uri !== rootUri) return;
+        loadInBackground(recoverDeletedPosts([`at://${did}/${commit.collection}/${commit.rkey}`]));
+      };
     });
-    return reachedMicroseconds > startMicroseconds ? reachedMicroseconds : undefined;
+    socket.close();
+
+    if (reachedMicroseconds <= startMicroseconds) {
+      throw new Error("Nothing came back. Either nobody in the thread posted for a while, or the replay server has a problem");
+    }
+    return reachedMicroseconds;
   }];
 }
 
@@ -1200,11 +1244,10 @@ function DeletedReplySearch({ rootUri }) {
   const [listKey, loadPage] = deletedReplySearch(rootUri);
   const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
   if (progress.kind === 'loading') return html`<p class="note">Looking for deleted replies. This takes a minute.</p>`;
-  if (progress.kind === 'done') return html`<p class="note">Finished looking for deleted replies.</p>`;
 
   const label = progress.cursor ? `Keep looking, from ${formatFullDate(progress.cursor / 1000)}` : 'Look for deleted replies';
   return html`<div class="note">
-    ${progress.kind === 'failed' && `Couldn't look for deleted replies (${progress.message}). `}
+    ${progress.kind === 'failed' && html`<p>${progress.message}.</p>`}
     <button class="secondary-button" onClick=${() => loadNextPage(listKey, loadPage)}>${label}</button>
   </div>`;
 }
