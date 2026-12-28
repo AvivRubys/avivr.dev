@@ -193,9 +193,14 @@ body:has(.home) nav { display: none; }
 .tabs [aria-selected=true] { color: var(--text); }
 .tabs [aria-selected=true] span { border-color: var(--primary); }
 
-.spinner { width: 28px; height: 28px; margin: 28px auto; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; }
-section .spinner { width: 18px; height: 18px; margin: 4px 0 14px 28px; border-width: 2px; }
-@keyframes spin { to { transform: rotate(1turn); } }
+.loading-card { pointer-events: none; }
+.loading-card + .loading-card, section + .loading-cards > :first-child { border-top: 1px solid var(--border); }
+.children .loading-card { border-top: 0; }
+.loading-card .post-body { display: flex; flex-direction: column; }
+.loading-card i { height: 14px; margin: 3px 0; border-radius: 12px; background: var(--surface-strong); }
+.loading-card i:nth-child(1) { width: 45%; margin: 2px 0 5px; }
+.loading-card i:nth-child(3) { width: 60%; }
+.loading-card i:nth-child(4) { width: 32px; height: 20px; margin: 10px 0 4px; box-shadow: 109px 0 var(--surface-strong), 218px 0 var(--surface-strong); }
 .toast { position: fixed; bottom: 80px; left: 50%; translate: -50%; z-index: 3; padding: 12px 18px; border-radius: 10px; background: var(--text); color: var(--background); font-weight: 500; }
 dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; border: 0; padding: 0; background: rgb(0 0 0 / .92); color: #fff; }
 dialog img { width: 100%; height: calc(100% - 80px); object-fit: contain; }
@@ -230,6 +235,7 @@ const MAX_PARENTS_FROM_BLUESKY = 100;
 const THREAD_VIEW_DEPTH = 6;
 const PRELOAD_DISTANCE_PX = 1000;
 const HEADER_HEIGHT_PX = 52;
+const MAX_LOADING_CARDS = 100;
 const TOAST_DURATION_MS = 2000;
 
 const REPLY_SOURCE = 'app.bsky.feed.post:reply.parent.uri';
@@ -335,10 +341,14 @@ function repliesToDeletedPosts(openedPost) {
 }
 
 // Blocked replies are still counted, so a higher count than we have means there may be more to load.
+function missingReplyCount(post) {
+  return post.replyCount - repliesOf(post).length;
+}
+
 function mayHaveMoreReplies(post) {
   const [listKey] = replyList(post);
   const isDone = wholeThreadUris.has(rootUriOf(post)) || progressByKey.get(listKey)?.kind === 'done';
-  return !isDone && post.replyCount > repliesOf(post).length;
+  return !isDone && missingReplyCount(post) > 0;
 }
 
 // The posts on a thread's screen: its ancestors, the opened post, and its replies in the current view.
@@ -639,7 +649,8 @@ function Icon({ name, size }) {
   return html`<svg width=${size} height=${size} viewBox="0 0 24 24"><path d=${ICON_PATHS[name]} /></svg>`;
 }
 
-function LoadingSpinner({ load }) {
+// One grey card for each post on its way, so the page already has about the size it will get.
+function LoadingCards({ count, load }) {
   const element = useRef();
   // Runs after every draw, so a list that is still near the screen after one page loads the next.
   useEffect(() => {
@@ -649,10 +660,19 @@ function LoadingSpinner({ load }) {
     observer.observe(element.current);
     return () => observer.disconnect();
   });
-  return html`<div class="spinner" ref=${element}></div>`;
+  return html`<div class="loading-cards" ref=${element}>
+    ${Array.from({ length: Math.min(count, MAX_LOADING_CARDS) }, () => html`<${LoadingCard} />`)}
+  </div>`;
 }
 
-function NextPage({ list: [listKey, loadPage], failureTitle, failureFallback, children }) {
+function LoadingCard() {
+  return html`<div class="post loading-card">
+    <div class="gutter"><div class="line-space"></div><div class="avatar"></div></div>
+    <div class="post-body"><i></i><i></i><i></i><i></i></div>
+  </div>`;
+}
+
+function NextPage({ list: [listKey, loadPage], loadingCount, failureTitle, failureFallback, children }) {
   const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
   if (progress.kind === 'done') return children;
   if (progress.kind === 'failed' && failureFallback) return failureFallback;
@@ -660,7 +680,7 @@ function NextPage({ list: [listKey, loadPage], failureTitle, failureFallback, ch
     const retry = () => loadNextPage(listKey, loadPage);
     return html`<div class="note">${failureTitle} (${progress.message}). <button class="link-button" onClick=${retry}>Try again</button></div>`;
   }
-  return html`<${LoadingSpinner} load=${() => loadNextPage(listKey, loadPage)} />`;
+  return html`<${LoadingCards} count=${loadingCount} load=${() => loadNextPage(listKey, loadPage)} />`;
 }
 
 function Header({ title, children }) {
@@ -967,7 +987,7 @@ function Thread({ screen }) {
     <${Header} title="Post">
       <button class="icon-button" onClick=${toggleTreeView} title=${isTreeView ? 'Show as list' : 'Show as tree'}><${Icon} name="options" size="20" /></button>
     <//>
-    ${isIncomplete && html`<${NextPage} list=${openedThread(actor, postKey)} failureTitle="Couldn't load this post">
+    ${isIncomplete && html`<${NextPage} list=${openedThread(actor, postKey)} loadingCount=${1} failureTitle="Couldn't load this post">
       <div class="placeholder">Deleted or unavailable post</div>
     <//>`}
     ${post && html`<${Ancestors} post=${post} />
@@ -989,12 +1009,12 @@ function Replies({ post }) {
       <div class="placeholder">Deleted or unavailable post</div>
       <${Reply} post=${reply} />
     </section>`)}
-    <${NextPage} list=${replyList(post)} failureTitle="Couldn't load hidden replies"><${MissingRepliesNote} post=${post} /><//>
+    <${NextPage} list=${replyList(post)} loadingCount=${missingReplyCount(post)} failureTitle="Couldn't load hidden replies"><${MissingRepliesNote} post=${post} /><//>
   </div>`;
 }
 
 function MissingRepliesNote({ post }) {
-  const missingCount = post.replyCount - repliesOf(post).length;
+  const missingCount = missingReplyCount(post);
   if (missingCount <= 0) return null;
   return html`<p class="note">${pluralize(missingCount, 'reply', 'replies')} couldn't be found. Usually the account was suspended or the post was deleted.</p>`;
 }
@@ -1019,14 +1039,15 @@ function ReplyTree({ post }) {
 // Loads the replies that are still missing as they come near the screen.
 function MoreReplies({ post }) {
   if (!mayHaveMoreReplies(post)) return null;
-  const missingCount = post.replyCount - repliesOf(post).length;
+  const missingCount = missingReplyCount(post);
   const link = html`<a class="more-replies" href=${postPath(post)}><${Icon} name="more" size="18" /> Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
-  return html`<${NextPage} list=${replyList(post)} failureFallback=${link} />`;
+  return html`<${NextPage} list=${replyList(post)} loadingCount=${isTreeView ? missingCount : 1} failureFallback=${link} />`;
 }
 
 function Quotes({ screen }) {
   const { actor, postKey } = screen.route;
-  return html`<${Header} title="Quotes" /><${Feed} list=${quoteList(actor, postKey)} />`;
+  const quotedPost = postsByUri.get(postUri(actor, postKey));
+  return html`<${Header} title="Quotes" /><${Feed} list=${quoteList(actor, postKey)} expectedCount=${quotedPost?.quoteCount ?? 1} />`;
 }
 
 function Profile({ screen }) {
@@ -1038,7 +1059,7 @@ function Profile({ screen }) {
   };
   if (!profile) {
     return html`<${Header} title="Profile" />
-      <${NextPage} list=${openedProfile(actor, screen.profileTab)} failureTitle="Couldn't load this profile" />`;
+      <${NextPage} list=${openedProfile(actor, screen.profileTab)} loadingCount=${1} failureTitle="Couldn't load this profile" />`;
   }
   return html`<${Header} title="Profile" />
     <${ProfileDetails} profile=${profile} />
@@ -1046,7 +1067,7 @@ function Profile({ screen }) {
       ${Object.entries(PROFILE_TABS).map(([filter, name]) =>
         html`<button role="tab" aria-selected=${String(filter === screen.profileTab)} onClick=${() => openTab(filter)}><span>${name}</span></button>`)}
     </div>
-    <${Feed} key=${screen.profileTab} list=${authorFeedList(actor, screen.profileTab)} />`;
+    <${Feed} key=${screen.profileTab} list=${authorFeedList(actor, screen.profileTab)} expectedCount=${profile.postsCount} />`;
 }
 
 function ProfileDetails({ profile }) {
@@ -1069,11 +1090,11 @@ function ProfileDetails({ profile }) {
     </div>`;
 }
 
-function Feed({ list }) {
+function Feed({ list, expectedCount }) {
   const items = withoutRepeats(feedItemsByKey.get(list[0]) ?? []);
   return html`<div class="feed">
     ${items.map(item => html`<section key=${item.post.uri}><${FeedItem} item=${item} /></section>`)}
-    <${NextPage} list=${list} failureTitle="Couldn't load more posts">${items.length === 0 && html`<p class="note">Nothing here yet.</p>`}<//>
+    <${NextPage} list=${list} loadingCount=${expectedCount - items.length} failureTitle="Couldn't load more posts">${items.length === 0 && html`<p class="note">Nothing here yet.</p>`}<//>
   </div>`;
 }
 
