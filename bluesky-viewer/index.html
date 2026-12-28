@@ -843,7 +843,9 @@ function Video({ playlist, thumbnail, aspectRatio, alt }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const player = useRef();
   useEffect(() => {
-    if (isPlaying) attachVideoStream(player.current, playlist);
+    if (!isPlaying) return;
+    const attaching = attachVideoStream(player.current, playlist);
+    return () => attaching.then(stream => stream?.destroy());
   }, [isPlaying]);
 
   const { width, height } = aspectRatio ?? { width: 16, height: 9 };
@@ -858,12 +860,13 @@ function Video({ playlist, thumbnail, aspectRatio, alt }) {
 async function attachVideoStream(video, playlistUrl) {
   if (video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = playlistUrl;
-    return;
+    return undefined;
   }
   const { default: Hls } = await import(HLS_PLAYER_URL);
-  const player = new Hls();
-  player.loadSource(playlistUrl);
-  player.attachMedia(video);
+  const stream = new Hls();
+  stream.loadSource(playlistUrl);
+  stream.attachMedia(video);
+  return stream;
 }
 
 function LinkCard({ uri, title, description, thumb }) {
@@ -1156,6 +1159,7 @@ function navigateTo(path) {
 }
 
 function openCurrentScreen() {
+  lightbox.close();
   if (currentScreen) currentScreen.place = readingPlace();
   if (!history.state) {
     history.replaceState({ screenKey: `${Date.now()}-${Math.random()}`, isFirstScreen: !currentScreen }, '');
