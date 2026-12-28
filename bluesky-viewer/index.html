@@ -455,15 +455,10 @@ function loadWholeThread(rootUri) {
   });
 }
 
-// Asks Bluesky which replies it lists under each post. One answer covers several levels, so start from the top.
-async function checkForHiddenReplies(posts) {
-  const isUnchecked = uri => replyUrisByParent.has(uri) && !listedReplyUrisByParent.has(uri);
-  let topmostPosts;
-  do {
-    const uncheckedPosts = posts.filter(post => isUnchecked(post.uri));
-    topmostPosts = uncheckedPosts.filter(post => !uncheckedPosts.some(other => other.uri === parentUriOf(post)));
-    await Promise.all(topmostPosts.map(post => loadThreadView(post.uri)));
-  } while (topmostPosts.length > 0);
+// Asks Bluesky which replies it lists under each post, to find out which ones it hides.
+function checkForHiddenReplies(posts) {
+  const isUnchecked = post => replyUrisByParent.has(post.uri) && !listedReplyUrisByParent.has(post.uri);
+  for (const post of posts.filter(isUnchecked)) loadInBackground(loadThreadView(post.uri));
 }
 
 // In threads too big to load whole, Bluesky stops at the first blocked parent, so carry on from that post
@@ -515,7 +510,6 @@ function openedThread(actor, postKey) {
     const post = knownPost && wholeThreadUris.has(rootUriOf(knownPost)) ? knownPost : await loadThreadView(postUri(actor, postKey));
     didsByHandle.set(actor, post.author.did);
     await Promise.all([loadAncestors(post), loadNextPage(...replyList(post))]);
-    loadInBackground(checkForHiddenReplies(postsShownWith(post)));
   }];
 }
 
@@ -528,7 +522,10 @@ function openedProfile(actor, tab) {
 
 function replyList(post) {
   return [`replies ${post.uri}`, async (cursor = { pageNumber: 0 }) => {
-    if (await loadWholeThread(rootUriOf(post))) return undefined;
+    if (await loadWholeThread(rootUriOf(post))) {
+      checkForHiddenReplies(postsShownWith(post));
+      return undefined;
+    }
 
     const [{ uris, nextPosition }] = await Promise.all([
       fetchBacklinks(post.uri, REPLY_SOURCE, cursor.position),
@@ -537,6 +534,7 @@ function replyList(post) {
     const newUris = uris.filter(uri => !postsByUri.has(uri));
     for (const uri of newUris) pageNumberByReplyUri.set(uri, cursor.pageNumber);
     await loadPosts(newUris);
+    checkForHiddenReplies(postsShownWith(post));
     return nextPosition && { position: nextPosition, pageNumber: cursor.pageNumber + 1 };
   }];
 }
@@ -950,7 +948,7 @@ function Thread({ screen }) {
   const isIncomplete = !post || ancestorsOf(post).missingUri;
   const toggleTreeView = () => {
     isTreeView = !isTreeView;
-    if (post) loadInBackground(checkForHiddenReplies(postsShownWith(post)));
+    if (post) checkForHiddenReplies(postsShownWith(post));
     drawSoon();
   };
   return html`
