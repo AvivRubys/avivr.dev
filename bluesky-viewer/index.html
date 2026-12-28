@@ -235,6 +235,7 @@ const REPLY_SOURCE = 'app.bsky.feed.post:reply.parent.uri';
 const THREAD_SOURCE = 'app.bsky.feed.post:reply.root.uri';
 const QUOTE_SOURCES = ['app.bsky.feed.post:embed.record.uri', 'app.bsky.feed.post:embed.record.record.uri'];
 const SENSITIVE_LABELS = ['porn', 'sexual', 'nudity', 'graphic-media', 'gore'];
+const POST_KEY_DIGITS = '234567abcdefghijklmnopqrstuvwxyz';
 const PROFILE_TABS = {
   posts_and_author_threads: 'Posts',
   posts_with_replies: 'Replies',
@@ -508,6 +509,13 @@ async function loadRepliesToDeletedPost(actor, postKey) {
   await loadPosts(repliesOf({ uri }).slice(0, 1).map(rootUriOf));
 }
 
+function loadProfile(actor) {
+  return loadOnce(`profile of ${actor}`, async () => {
+    profilesByActor.set(actor, await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor }));
+    drawSoon();
+  });
+}
+
 async function resolveDid(actor) {
   if (actor.startsWith('did:')) return actor;
   if (!didsByHandle.has(actor)) {
@@ -558,7 +566,7 @@ function openedThread(actor, postKey) {
 function openedProfile(actor, tab) {
   return [`profile ${actor}`, async () => {
     loadNextPage(...authorFeedList(actor, tab));
-    profilesByActor.set(actor, await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor }));
+    await loadProfile(actor);
   }];
 }
 
@@ -636,6 +644,13 @@ const mediumDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
 
 function formatFullDate(date) {
   return `${shortTime.format(new Date(date))} · ${mediumDate.format(new Date(date))}`;
+}
+
+// A post's key normally starts with when it was written: microseconds, as 11 base-32 digits.
+function dateFromPostKey(postKey) {
+  if (!/^[2-7a-z]{13}$/.test(postKey)) return null;
+  const microseconds = [...postKey.slice(0, 11)].reduce((total, digit) => total * 32 + POST_KEY_DIGITS.indexOf(digit), 0);
+  return new Date(microseconds / 1000);
 }
 
 function postUri(actor, postKey) {
@@ -781,6 +796,18 @@ function Post({ post, isHidden = isHiddenReply(post), lineAbove, lineBelow }) {
       <${Actions} post=${post} iconSize="18" />
     </div>
   </article>`, [post, lineAbove, lineBelow, isHidden, unblockedQuote]);
+}
+
+// A deleted post's address still has its author and date. Without a profile, the whole account is gone or suspended.
+function DeletedPost({ uri }) {
+  const [, , did, , postKey] = uri.split('/');
+  useEffect(() => loadInBackground(loadProfile(did)), [did]);
+  const author = profilesByActor.get(did);
+  const date = dateFromPostKey(postKey);
+  return html`<div class="placeholder"><span>
+    ${author ? html`Deleted post by <a href=${actorPath(author)}>@${author.handle}</a>` : 'Deleted or unavailable post'}
+    ${date && html`<span title=${formatFullDate(date)}> · ${formatAge(date)}</span>`}
+  </span></div>`;
 }
 
 function OpenedPost({ post, hasAncestors }) {
@@ -1016,7 +1043,7 @@ function Thread({ screen }) {
     <//>
     ${firstPost && html`<${Post} key=${firstPost.uri} post=${firstPost} />`}
     ${isIncomplete && html`<${NextPage} list=${openedThread(actor, postKey)} loadingCount=${1} failureTitle="Couldn't load this post">
-      <div class="placeholder">Deleted or unavailable post</div>
+      <${DeletedPost} uri=${post ? ancestorsOf(post).missingUri : uri} />
       ${repliesToMissingPost.length > 0 && html`<div class="replies"><${ReplySections} replies=${repliesToMissingPost} /></div>`}
     <//>`}
     ${post && html`<${Ancestors} post=${post} />
@@ -1039,7 +1066,7 @@ function Replies({ post }) {
   return html`<div class="replies">
     <${ReplySections} replies=${repliesOf(post)} />
     ${deletedPostUris(post).map(uri => html`<section key=${uri}>
-      <div class="placeholder">Deleted or unavailable post</div>
+      <${DeletedPost} uri=${uri} />
       <div class="children"><${ReplySections} replies=${repliesOf({ uri })} /></div>
     </section>`)}
     <${NextPage} list=${replyList(post)} loadingCount=${missingReplyCount(post)} failureTitle="Couldn't load hidden replies"><${MissingRepliesNote} post=${post} /><//>
@@ -1151,7 +1178,7 @@ function FeedItem({ item: { post, reply, reason } }) {
     ${isRepost && html`<a class="reason" href=${actorPath(reason.by)}><${Icon} name="repost" size="13" /> Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
     ${isPinned && html`<div class="reason">Pinned</div>`}
     ${parent && html`<${Post} key=${parentUri} post=${parent} isHidden=${Boolean(reply.parent.blocked)} lineBelow=${true} />`}
-    ${parentUri && !parent && html`<div class="placeholder">Deleted or unavailable post</div>`}
+    ${parentUri && !parent && html`<${DeletedPost} uri=${parentUri} />`}
     <${Post} key=${post.uri} post=${post} isHidden=${false} lineAbove=${Boolean(parent)} />`;
 }
 
