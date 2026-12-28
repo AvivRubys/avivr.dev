@@ -1,0 +1,1035 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Bluesky viewer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -4 64 64'%3E%3Cpath fill='%23006AFF' d='M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z'/%3E%3C/svg%3E">
+<style>
+@font-face {
+  font-family: InterVariable;
+  src: url(https://cdn.jsdelivr.net/npm/inter-ui@4.1.1/variable/InterVariable.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* Colors and sizes measured from bsky.app, light and dark. */
+:root {
+  --background: #fff; --surface: #f9fafb; --surface-strong: #eff2f6;
+  --text: #000; --text-muted: #405168; --icon: #667b99;
+  --border: #dce2ea; --link: #006aff; --primary: #006aff;
+  --header-height: 52px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #151d28; --surface: #1c2736; --surface-strong: #222e3f;
+    --text: #fff; --text-muted: #abb8c9; --icon: #6f839f;
+    --border: #2c3a4e; --link: #4d97ff;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; }
+body {
+  display: grid; grid-template-columns: 60px 602px 278px; justify-content: center;
+  background: var(--background); color: var(--text);
+  font: 400 15px/20px InterVariable, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+img, video { display: block; }
+svg { display: block; fill: currentColor; flex: none; }
+input {
+  width: 100%; height: 44px; padding: 0 14px; font: inherit; color: var(--text);
+  background: var(--surface-strong); border: 2px solid transparent; border-radius: 10px; outline: 0;
+}
+input::placeholder { color: var(--icon); }
+input:focus { border-color: var(--primary); background: var(--background); }
+
+nav { display: contents; }
+nav > a { grid-column: 1; grid-row: 1; position: sticky; top: 14px; align-self: start; justify-self: center; color: var(--primary); }
+nav > form { grid-column: 3; grid-row: 1; position: sticky; top: 20px; align-self: start; padding-left: 28px; }
+main { grid-column: 2; grid-row: 1; min-height: 100vh; min-width: 0; border: solid var(--border); border-width: 0 1px; }
+body:has(.home) nav { display: none; }
+.form-error { color: #e0245e; font-size: 13.1px; padding-top: 6px; }
+
+@media (max-width: 960px) {
+  body { grid-template-columns: minmax(0, 600px); }
+  main { grid-column: 1; padding-bottom: 64px; }
+  nav {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 2; display: flex; gap: 14px; align-items: center;
+    padding: 9px 16px; background: var(--background); border-top: 1px solid var(--border);
+  }
+  nav > a, nav > form { position: static; align-self: auto; }
+  nav > form { flex: 1; padding: 0; }
+}
+
+.header {
+  position: sticky; top: 0; z-index: 1; height: var(--header-height); padding: 0 16px;
+  display: flex; align-items: center; gap: 9px;
+  background: var(--background); border-bottom: 1px solid var(--border);
+}
+.header h1 { flex: 1; font-size: 18.8px; font-weight: 600; }
+.icon-button { padding: 7px; border-radius: 99px; color: var(--text-muted); }
+.icon-button:hover { background: var(--surface-strong); }
+
+.home { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 22vh 32px 0; text-align: center; }
+.home svg { color: var(--primary); }
+.home h1 { font-size: 26px; line-height: 32px; font-weight: 700; }
+.home p { color: var(--text-muted); max-width: 400px; }
+.home form { width: 100%; max-width: 420px; margin-top: 8px; }
+.primary-button {
+  padding: 10px 20px; border-radius: 99px; background: var(--primary); color: #fff; font-weight: 500;
+}
+.home .primary-button { width: 100%; margin-top: 10px; }
+
+.post { display: flex; gap: 12px; padding: 0 16px; cursor: pointer; }
+.gutter { width: 42px; flex: none; display: flex; flex-direction: column; align-items: center; }
+.line { width: 2px; background: var(--border); }
+.line-above { height: 8px; margin-bottom: 4px; }
+.line-space { height: 12px; }
+.line-below { flex: 1; margin-top: 4px; }
+.post-body { flex: 1; min-width: 0; padding: 12px 0 8px; }
+.avatar { flex: none; display: block; width: 42px; height: 42px; border-radius: 50%; background: var(--surface-strong); overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.byline { display: flex; align-items: center; line-height: 17px; padding-bottom: 4px; white-space: nowrap; }
+.name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+/* The handle gives way before the name does. */
+.handle { flex-shrink: 1000; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; padding-left: 4px; }
+.time { color: var(--text-muted); flex: none; }
+.time::before { content: "·"; padding: 0 4px; }
+.verified { color: var(--primary); padding-left: 2px; }
+.verified svg { background: linear-gradient(#fff, #fff) center / 60% 60% no-repeat; border-radius: 50%; }
+.chip {
+  flex: none; margin-left: 6px; padding: 0 6px; border-radius: 99px;
+  background: var(--surface-strong); color: var(--text-muted); font-size: 11.3px; font-weight: 500; line-height: 17px;
+}
+.post-text { white-space: pre-wrap; }
+.post-text a, .description a { color: var(--link); }
+.reason { display: flex; align-items: center; gap: 4px; padding: 8px 16px 0 54px; margin-bottom: -6px; color: var(--text-muted); font-size: 13.1px; line-height: 17px; font-weight: 500; }
+
+.actions { display: flex; align-items: center; margin: 6px 0 0 -4px; color: var(--icon); font-size: 13.1px; }
+.actions > span { flex: 0 1 109px; display: flex; align-items: center; gap: 4px; padding: 4px; }
+.actions > :nth-child(3) { flex-grow: 1; }
+.actions .icon-button { color: var(--icon); padding: 5px; margin-left: 8px; }
+
+.anchor { padding: 0 16px; scroll-margin-top: var(--header-height); }
+.anchor-author { display: flex; gap: 12px; align-items: center; padding-top: 4px; }
+.anchor-author.first { padding-top: 16px; }
+.anchor-author .names { min-width: 0; }
+.anchor-author .name { display: flex; font-size: 16.9px; line-height: 22px; }
+.anchor-author .handle { display: block; padding: 0; }
+.anchor > .post-text { font-size: 16.9px; line-height: 22px; padding-top: 12px; }
+.anchor-date { color: var(--text-muted); font-size: 13.1px; padding: 16px 0 12px; }
+.stats { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 0; border-top: 1px solid var(--border); color: var(--text-muted); }
+.stats b { font-weight: 600; color: var(--text); }
+.anchor .actions { font-size: 15px; margin-top: 0; padding-bottom: 12px; }
+
+/* Leaves enough room to scroll the opened post to the top, even with few replies. */
+.replies { min-height: 100vh; }
+.replies > *, .feed > * { border-top: 1px solid var(--border); }
+.feed > :first-child { border-top: 0; }
+.feed > section:hover, .replies > section.chain:hover { background: var(--surface); }
+.more-replies { display: flex; align-items: center; gap: 8px; padding: 4px 16px 12px 28px; color: var(--link); }
+.note { padding: 14px 16px; color: var(--text-muted); font-size: 13.1px; }
+
+.tree { padding: 0 0 6px; }
+.tree .post { padding-right: 16px; gap: 8px; }
+.tree .post:hover { background: var(--surface); }
+.tree .gutter { width: 24px; padding-top: 8px; }
+.tree .line-space { display: none; }
+.tree .avatar { width: 24px; height: 24px; }
+.tree .post-body { padding: 8px 0 2px; }
+.tree .byline { min-height: 24px; padding: 0; }
+.tree .children { margin-left: 27px; border-left: 2px solid var(--border); }
+.tree .children .post { padding-left: 10px; }
+.tree .children .children { margin-left: 21px; }
+.tree .more-replies { padding: 4px 16px 8px 12px; font-size: 13.1px; }
+
+.embed { margin-top: 10px; }
+.images { display: grid; gap: 4px; grid-template-columns: 1fr 1fr; border-radius: 12px; overflow: hidden; }
+.images button { aspect-ratio: 1; overflow: hidden; background: var(--surface-strong); }
+.images img { width: 100%; height: 100%; object-fit: cover; }
+.images[data-count="1"] { display: block; }
+.images[data-count="1"] button { display: block; aspect-ratio: auto; border-radius: 12px; border: 1px solid var(--border); }
+.images[data-count="3"] button:first-child { grid-row: span 2; aspect-ratio: auto; }
+.images[data-count="4"] button { aspect-ratio: 3 / 2; }
+.images.gallery { display: flex; overflow-x: auto; }
+.images.gallery button { height: 260px; flex: none; aspect-ratio: auto; border-radius: 12px; }
+.images.gallery img { width: auto; }
+.video { position: relative; display: block; width: 100%; max-height: 568px; border-radius: 12px; overflow: hidden; background: #000; }
+.video img, .video video { width: 100%; height: 100%; object-fit: contain; }
+.play { position: absolute; inset: 0; margin: auto; width: 53px; height: 53px; display: grid; place-items: center; border-radius: 50%; background: rgb(0 0 0 / .5); color: #fff; }
+.card { display: block; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.card:hover { background: var(--surface); text-decoration: none; }
+.link-card img { width: 100%; aspect-ratio: 1.91; object-fit: cover; border-bottom: 1px solid var(--border); }
+.link-card > div { padding: 9px 12px; }
+.link-card b, .link-card p { font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.link-card p { font-weight: 400; font-size: 13.1px; line-height: 17px; padding-top: 3px; }
+.link-card small { display: flex; align-items: center; gap: 3px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 11.3px; line-height: 15px; }
+.quote { padding: 12px; cursor: pointer; }
+.quote .avatar { width: 20px; height: 20px; margin-right: 5px; }
+.quote .byline { min-height: 20px; }
+.media-warning summary { padding: 12px; border-radius: 10px; background: var(--surface-strong); color: var(--text-muted); font-weight: 500; cursor: pointer; }
+.placeholder { display: flex; align-items: center; gap: 10px; margin: 12px 16px; padding: 13px 12px; border-radius: 8px; background: var(--surface); color: var(--text-muted); font-weight: 500; }
+.embed .placeholder, .embed.placeholder { margin: 10px 0 0; }
+
+.banner { height: 150px; background: var(--primary); }
+.banner img { width: 100%; height: 100%; object-fit: cover; }
+.profile { padding: 0 16px 12px; border-bottom: 1px solid var(--border); }
+.profile-top { display: flex; justify-content: space-between; align-items: flex-start; padding-top: 12px; }
+.profile .avatar { width: 94px; height: 94px; margin: -58px 0 8px -6px; border: 2px solid var(--background); }
+.profile h2 { display: flex; align-items: center; font-size: 30px; line-height: 38px; font-weight: 700; }
+.profile-stats { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 0 12px; color: var(--text-muted); }
+.profile-stats b { font-weight: 600; color: var(--text); }
+.description { white-space: pre-wrap; }
+.secondary-button { padding: 8px 14px; border-radius: 99px; background: var(--surface-strong); color: var(--text-muted); font-size: 13.1px; line-height: 17px; font-weight: 500; }
+.tabs { display: flex; position: sticky; top: var(--header-height); z-index: 1; background: var(--background); border-bottom: 1px solid var(--border); }
+.tabs button { flex: 1; padding: 10px 0 0; font-weight: 600; color: var(--text-muted); }
+.tabs button:hover { background: var(--surface); }
+.tabs span { display: inline-block; padding-bottom: 10px; border-bottom: 3px solid transparent; }
+.tabs [aria-selected=true] { color: var(--text); }
+.tabs [aria-selected=true] span { border-color: var(--primary); }
+
+.spinner { width: 28px; height: 28px; margin: 28px auto; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+.toast { position: fixed; bottom: 80px; left: 50%; translate: -50%; z-index: 3; padding: 12px 18px; border-radius: 10px; background: var(--text); color: var(--background); font-weight: 500; }
+dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; border: 0; padding: 0; background: rgb(0 0 0 / .92); color: #fff; }
+dialog img { width: 100%; height: calc(100% - 80px); object-fit: contain; }
+dialog p { height: 80px; padding: 12px 24px; overflow: auto; text-align: center; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<nav>
+  <a href="#/" aria-label="Home"><svg width="32" height="28" viewBox="0 0 64 57"><path d="M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z"/></svg></a>
+  <form><input name="link" placeholder="Paste a Bluesky link" aria-label="Bluesky link" autocomplete="off"></form>
+</nav>
+<main></main>
+<dialog><img alt=""><p></p></dialog>
+
+<script type="module">
+const BLUESKY_API = 'https://public.api.bsky.app/xrpc';
+// Bluesky silently leaves blocked replies out. Constellation indexes every public reply, so it can list them.
+const CONSTELLATION_API = 'https://constellation.microcosm.blue/xrpc';
+const HLS_PLAYER_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.light.mjs';
+
+const MAX_POSTS_PER_REQUEST = 25;
+const BACKLINKS_PER_PAGE = 100;
+const FEED_POSTS_PER_PAGE = 30;
+// Above this many replies Bluesky shortens the list, so a missing reply no longer means it is hidden.
+const MAX_REPLIES_FROM_BLUESKY = 200;
+const PRELOAD_DISTANCE_PX = 1000;
+const TOAST_DURATION_MS = 2000;
+
+const REPLY_SOURCES = ['app.bsky.feed.post:reply.parent.uri'];
+const QUOTE_SOURCES = ['app.bsky.feed.post:embed.record.uri', 'app.bsky.feed.post:embed.record.record.uri'];
+const SENSITIVE_LABELS = ['porn', 'sexual', 'nudity', 'graphic-media', 'gore'];
+const PROFILE_TABS = {
+  posts_and_author_threads: 'Posts',
+  posts_with_replies: 'Replies',
+  posts_with_media: 'Media',
+  posts_with_video: 'Videos',
+};
+
+const ICON_PATHS = {
+  back: 'M3 12a1 1 0 0 1 .293-.707l6-6a1 1 0 0 1 1.414 1.414L6.414 11H20a1 1 0 1 1 0 2H6.414l4.293 4.293a1 1 0 0 1-1.414 1.414l-6-6A1 1 0 0 1 3 12Z',
+  options: 'M7 3a1 1 0 0 1 1 1v1.126a4 4 0 0 1 0 7.748V20a1 1 0 1 1-2 0v-7.126a4 4 0 0 1 0-7.748V4a1 1 0 0 1 1-1Zm10 0a1 1 0 0 1 1 1v9.126a4 4 0 1 1-2 0V4a1 1 0 0 1 1-1ZM7 7a2 2 0 1 0 0 4 2 2 0 1 0 0-4Zm10 8a2 2 0 1 0 0 4 2 2 0 1 0 0-4Z',
+  reply: 'M20.002 7a2 2 0 0 0-2-2h-12a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2a1 1 0 0 1 1 1v1.918l3.375-2.7a1 1 0 0 1 .625-.218h5a2 2 0 0 0 2-2V7Zm2 8a4 4 0 0 1-4 4h-4.648l-4.727 3.781A1.001 1.001 0 0 1 7.002 22v-3h-1a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v8Z',
+  repost: 'M17.957 2.293a1 1 0 1 0-1.414 1.414L17.836 5H6a3 3 0 0 0-3 3v3a1 1 0 1 0 2 0V8a1 1 0 0 1 1-1h11.836l-1.293 1.293a1 1 0 0 0 1.414 1.414l2.47-2.47a1.75 1.75 0 0 0 0-2.474l-2.47-2.47ZM20 12a1 1 0 0 1 1 1v3a3 3 0 0 1-3 3H6.164l1.293 1.293a1 1 0 1 1-1.414 1.414l-2.47-2.47a1.75 1.75 0 0 1 0-2.474l2.47-2.47a1 1 0 0 1 1.414 1.414L6.164 17H18a1 1 0 0 0 1-1v-3a1 1 0 0 1 1-1Z',
+  like: 'M16.734 5.091c-1.238-.276-2.708.047-4.022 1.38a1 1 0 0 1-1.424 0C9.974 5.137 8.504 4.814 7.266 5.09c-1.263.282-2.379 1.206-2.92 2.556C3.33 10.18 4.252 14.84 12 19.348c7.747-4.508 8.67-9.168 7.654-11.7-.541-1.351-1.657-2.275-2.92-2.557Zm4.777 1.812c1.604 4-.494 9.69-9.022 14.47a1 1 0 0 1-.978 0C2.983 16.592.885 10.902 2.49 6.902c.779-1.942 2.414-3.334 4.342-3.764 1.697-.378 3.552.003 5.169 1.286 1.617-1.283 3.472-1.664 5.17-1.286 1.927.43 3.562 1.822 4.34 3.764Z',
+  share: 'M11.839 4.744c0-1.488 1.724-2.277 2.846-1.364l.107.094 7.66 7.256.128.134c.558.652.558 1.62 0 2.272l-.128.135-7.66 7.255c-1.115 1.057-2.953.267-2.953-1.27v-2.748c-3.503.055-5.417.41-6.592.97-.997.474-1.525 1.122-2.084 2.14l-.243.46c-.558 1.088-2.09.583-2.08-.515l.015-.748c.111-3.68.777-6.5 2.546-8.415 1.83-1.98 4.63-2.771 8.438-2.884V4.744Zm2 3.256c0 .79-.604 1.41-1.341 1.494l-.149.01c-3.9.057-6.147.813-7.48 2.254-.963 1.043-1.562 2.566-1.842 4.79.38-.327.826-.622 1.361-.877 1.656-.788 4.08-1.14 7.938-1.169l.153.007A1.5 1.5 0 0 1 13.839 16v2.675L20.884 12l-7.045-6.676V8Z',
+  external: 'M14 5a1 1 0 1 1 0-2h6a1 1 0 0 1 1 1v6a1 1 0 1 1-2 0V6.414l-7.293 7.293a1 1 0 0 1-1.414-1.414L17.586 5H14ZM3 6a1 1 0 0 1 1-1h5a1 1 0 0 1 0 2H5v12h12v-4a1 1 0 1 1 2 0v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6Z',
+  verified: 'M12 1a11 11 0 1 0 0 22 11 11 0 0 0 0-22Zm5.659 7.175a1.36 1.36 0 0 1 0 1.925l-6.224 6.223a1.36 1.36 0 0 1-1.925 0L6.4 13.212a1.361 1.361 0 0 1 1.925-1.925l2.149 2.148 5.26-5.26a1.36 1.36 0 0 1 1.925 0Z',
+  globe: 'M4.4 9.493C4.14 10.28 4 11.124 4 12a8 8 0 1 0 10.899-7.459l-.953 3.81a1 1 0 0 1-.726.727l-3.444.866-.772 1.533a1 1 0 0 1-1.493.35L4.4 9.493Zm.883-1.84L7.756 9.51l.44-.874a1 1 0 0 1 .649-.52l3.306-.832.807-3.227a7.99 7.99 0 0 0-7.676 3.597ZM2 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10S2 17.523 2 12Z',
+  more: 'M12 2c5.523 0 10 4.477 10 10s-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2Zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 3a1 1 0 0 1 1 1v3h3l.102.005a1 1 0 0 1 0 1.99L16 13h-3v3a1 1 0 1 1-2 0v-3H8a1 1 0 0 1 0-2h3V8a1 1 0 0 1 1-1Z',
+  play: 'M9.576 2.534C7.578 1.299 5 2.737 5 5.086v13.828c0 2.35 2.578 3.787 4.576 2.552l11.194-6.914c1.899-1.172 1.899-3.932 0-5.104L9.576 2.534Z',
+};
+
+const column = document.querySelector('main');
+const lightbox = document.querySelector('dialog');
+
+// ---------- HTML helpers ----------
+
+// Escapes every value that isn't already html`...`, so post content can't inject markup.
+function html(strings, ...values) {
+  return { markup: String.raw({ raw: strings }, ...values.map(toMarkup)) };
+}
+
+function toMarkup(value) {
+  if (value == null || value === false) return '';
+  if (Array.isArray(value)) return value.map(toMarkup).join('');
+  if (typeof value === 'object') return value.markup;
+  return String(value).replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
+}
+
+function toFragment(content) {
+  return document.createRange().createContextualFragment(toMarkup(content));
+}
+
+function icon(name, size) {
+  return html`<svg width="${size}" height="${size}" viewBox="0 0 24 24"><path d="${ICON_PATHS[name]}"/></svg>`;
+}
+
+const SPINNER = html`<div class="spinner"></div>`;
+
+// ---------- Loading ----------
+
+class ApiError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function fetchJson(baseUrl, method, parameters) {
+  const query = new URLSearchParams(
+    Object.entries(parameters).flatMap(([name, value]) => [value].flat().map(item => [name, item])),
+  );
+  const response = await fetch(`${baseUrl}/${method}?${query}`).catch(() => {
+    throw new ApiError('Unreachable', `Couldn't reach ${new URL(baseUrl).hostname}. The connection may be down, or this browser or preview blocks it`);
+  });
+  if (response.ok) return response.json();
+
+  const body = await response.json().catch(() => ({}));
+  throw new ApiError(body.error, body.message ?? `The server answered with status ${response.status}`);
+}
+
+async function resolveDid(actor) {
+  if (actor.startsWith('did:')) return actor;
+  return (await fetchJson(BLUESKY_API, 'com.atproto.identity.resolveHandle', { handle: actor })).did;
+}
+
+async function fetchThread(uri, depth) {
+  return (await fetchJson(BLUESKY_API, 'app.bsky.feed.getPostThread', { uri, depth, parentHeight: 100 })).thread;
+}
+
+async function fetchPosts(uris) {
+  const chunks = [];
+  for (let start = 0; start < uris.length; start += MAX_POSTS_PER_REQUEST) {
+    chunks.push(uris.slice(start, start + MAX_POSTS_PER_REQUEST));
+  }
+  const responses = await Promise.all(chunks.map(chunk => fetchJson(BLUESKY_API, 'app.bsky.feed.getPosts', { uris: chunk })));
+  return responses.flatMap(response => response.posts);
+}
+
+async function* backlinkPages(subject, sources) {
+  for (const source of sources) {
+    let cursor;
+    do {
+      const page = await fetchJson(CONSTELLATION_API, 'blue.microcosm.links.getBacklinks', {
+        subject, source, limit: BACKLINKS_PER_PAGE, ...(cursor && { cursor }),
+      });
+      yield page.records.map(({ did, collection, rkey }) => `at://${did}/${collection}/${rkey}`);
+      cursor = page.cursor;
+    } while (cursor);
+  }
+}
+
+// Posts that Bluesky only returned as a "blocked" stub, fetched directly.
+const unblockedPostsByUri = new Map();
+
+async function loadBlockedPosts(uris) {
+  const missingUris = [...new Set(uris)].filter(uri => !unblockedPostsByUri.has(uri));
+  for (const post of await fetchPosts(missingUris)) unblockedPostsByUri.set(post.uri, post);
+}
+
+function blockedQuoteUris(post) {
+  const quote = quoteOf(post.embed);
+  return quote?.$type === 'app.bsky.embed.record#viewBlocked' ? [quote.uri] : [];
+}
+
+function quoteOf(embed) {
+  if (embed?.$type === 'app.bsky.embed.record#view') return embed.record;
+  if (embed?.$type === 'app.bsky.embed.recordWithMedia#view') return embed.record.record;
+}
+
+function postsInThread(thread) {
+  if (!thread.post) return [];
+  return [thread.post, ...(thread.replies ?? []).flatMap(postsInThread)];
+}
+
+// Bluesky stops at the first blocked parent, so carry on from that post as if it had been opened directly.
+async function loadAncestors(thread) {
+  const parent = thread.parent;
+  if (!parent) return [];
+  if (parent.post) return [...await loadAncestors(parent), { kind: 'post', post: parent.post, isHidden: false }];
+  if (!parent.blocked) return [{ kind: 'unavailable' }];
+
+  try {
+    const blockedThread = await fetchThread(parent.uri, 0);
+    return [...await loadAncestors(blockedThread), { kind: 'post', post: blockedThread.post, isHidden: true }];
+  } catch (error) {
+    if (error.code !== 'NotFound') throw error;
+    return [{ kind: 'unavailable' }];
+  }
+}
+
+// Yields replies in batches. The first batch mixes Bluesky's replies with hidden ones so they sort together.
+async function* replyBatches(thread) {
+  const { post } = thread;
+  const isListComplete = post.replyCount <= MAX_REPLIES_FROM_BLUESKY;
+  let repliesFromBluesky = visibleReplies(thread).map(node => ({ node, isHidden: false }));
+  const knownUris = new Set(repliesFromBluesky.map(({ node }) => node.post.uri));
+  let unavailableCount = 0;
+
+  try {
+    for await (const uris of backlinkPages(post.uri, REPLY_SOURCES)) {
+      const missingUris = uris.filter(uri => !knownUris.has(uri));
+      const missingPosts = await fetchPosts(missingUris);
+      await loadBlockedPosts(missingPosts.flatMap(blockedQuoteUris));
+      unavailableCount += missingUris.length - missingPosts.length;
+
+      const missingReplies = missingPosts.map(missingPost => ({ node: { post: missingPost }, isHidden: isListComplete }));
+      yield sortReplies([...repliesFromBluesky, ...missingReplies], post.author.did).map(renderReply);
+      repliesFromBluesky = [];
+    }
+  } catch (error) {
+    console.error('Could not load hidden replies', { uri: post.uri, error });
+    yield repliesFromBluesky.map(renderReply);
+    yield [html`<p class="note">Couldn't load hidden replies (${error.message}). Some replies may be missing.</p>`];
+  }
+
+  if (unavailableCount > 0) {
+    yield [html`<p class="note">${pluralize(unavailableCount, 'reply', 'replies')} can't be shown: the account is suspended or deactivated, or the post was deleted.</p>`];
+  }
+}
+
+async function* quoteBatches(uri) {
+  for await (const uris of backlinkPages(uri, QUOTE_SOURCES)) {
+    const posts = await fetchPosts(uris);
+    await loadBlockedPosts(posts.flatMap(blockedQuoteUris));
+    yield posts.map(post => html`<section>${renderPost(post)}</section>`);
+  }
+}
+
+async function* feedBatches(actor, filter) {
+  const shownUris = new Set();
+  let cursor;
+  do {
+    const page = await fetchJson(BLUESKY_API, 'app.bsky.feed.getAuthorFeed', {
+      actor, filter, limit: FEED_POSTS_PER_PAGE, includePins: filter === 'posts_and_author_threads', ...(cursor && { cursor }),
+    });
+    const blockedParentUris = page.feed.map(item => item.reply?.parent).filter(parent => parent?.blocked).map(parent => parent.uri);
+    await loadBlockedPosts([...blockedParentUris, ...page.feed.flatMap(item => blockedQuoteUris(item.post))]);
+
+    const items = [];
+    for (const item of page.feed) {
+      if (shownUris.has(item.post.uri)) continue;
+      shownUris.add(item.post.uri);
+      if (item.reply && !item.reason) shownUris.add(item.reply.parent.uri);
+      items.push(renderFeedItem(item));
+    }
+    yield items;
+    cursor = page.cursor;
+  } while (cursor);
+}
+
+function visibleReplies(node) {
+  return (node.replies ?? []).filter(reply => reply.post);
+}
+
+function sortReplies(replies, threadAuthorDid) {
+  const isByThreadAuthor = ({ node }) => node.post.author.did === threadAuthorDid;
+  return [...replies].sort((a, b) =>
+    isByThreadAuthor(b) - isByThreadAuthor(a) || b.node.post.likeCount - a.node.post.likeCount);
+}
+
+function sortNestedReplies(node) {
+  const replies = visibleReplies(node).map(reply => ({ node: reply }));
+  return sortReplies(replies, node.post.author.did).map(reply => reply.node);
+}
+
+// ---------- Formatting ----------
+
+const compactNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1, roundingMode: 'trunc' });
+
+function pluralize(count, singular, plural) {
+  return `${compactNumber.format(count)} ${count === 1 ? singular : plural}`;
+}
+
+function formatAge(date) {
+  const minutes = Math.floor((Date.now() - new Date(date)) / 60_000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+  const days = Math.floor(minutes / (60 * 24));
+  if (days < 30) return `${days}d`;
+  if (days < 365) return `${Math.floor(days / 30)}mo`;
+  return new Date(date).toLocaleDateString('en', { dateStyle: 'medium' });
+}
+
+function formatFullDate(date) {
+  const time = new Date(date).toLocaleTimeString('en', { timeStyle: 'short' });
+  const day = new Date(date).toLocaleDateString('en', { dateStyle: 'medium' });
+  return `${time} · ${day}`;
+}
+
+function actorPath(author) {
+  return `/profile/${author.handle === 'handle.invalid' ? author.did : author.handle}`;
+}
+
+function postPath(post) {
+  return `${actorPath(post.author)}/post/${post.uri.split('/').pop()}`;
+}
+
+// Links come from other people's posts, so anything but http(s), such as javascript:, is dropped.
+function safeUrl(url) {
+  return /^https?:\/\//i.test(url) ? url : '#/';
+}
+
+// Accepts post and profile links from bsky.app (or apps with the same paths), at:// addresses and bare handles.
+function pathFromLink(link) {
+  const match = link.match(/(?:\/profile\/|^at:\/\/)([^/\s?#]+)(?:\/(?:app\.bsky\.feed\.)?post\/([^/\s?#]+))?/);
+  if (match) {
+    const [, actor, postKey] = match;
+    return `/profile/${decodeURIComponent(actor)}${postKey ? `/post/${postKey}` : ''}`;
+  }
+  const handle = link.match(/^@?((?:[\w-]+\.)+[a-z][\w-]*)$/i)?.[1];
+  return handle ? `/profile/${handle}` : null;
+}
+
+// ---------- Rendering: posts ----------
+
+function renderAvatar(author) {
+  const image = author.avatar?.replace('/img/avatar/', '/img/avatar_thumbnail/');
+  return html`<a class="avatar" href="#${actorPath(author)}">${image && html`<img src="${image}" alt="" loading="lazy">`}</a>`;
+}
+
+function renderVerifiedBadge(author) {
+  const { verifiedStatus, trustedVerifierStatus } = author.verification ?? {};
+  if (verifiedStatus !== 'valid' && trustedVerifierStatus !== 'valid') return null;
+  return html`<span class="verified" title="Verified">${icon('verified', 14)}</span>`;
+}
+
+function renderHiddenChip(isHidden) {
+  return isHidden && html`<span class="chip" title="Bluesky leaves this post out here, usually because of a block">Hidden on Bluesky</span>`;
+}
+
+function renderByline(post, isHidden) {
+  const { author } = post;
+  return html`<div class="byline">
+    <a class="name" href="#${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
+    <a class="handle" href="#${actorPath(author)}">@${author.handle}</a>
+    <a class="time" href="#${postPath(post)}" title="${formatFullDate(post.indexedAt)}">${formatAge(post.indexedAt)}</a>
+    ${renderHiddenChip(isHidden)}
+  </div>`;
+}
+
+function renderActions(post, iconSize) {
+  const count = value => value > 0 && compactNumber.format(value);
+  const blueskyUrl = `https://bsky.app${postPath(post)}`;
+  return html`<div class="actions">
+    <span title="Replies">${icon('reply', iconSize)}${count(post.replyCount)}</span>
+    <span title="Reposts and quotes">${icon('repost', iconSize)}${count(post.repostCount + post.quoteCount)}</span>
+    <span title="Likes">${icon('like', iconSize)}${count(post.likeCount)}</span>
+    <button class="icon-button" data-action="copyLink" data-url="${blueskyUrl}" title="Copy link">${icon('share', iconSize)}</button>
+    <a class="icon-button" href="${blueskyUrl}" target="_blank" rel="noopener" title="Open in Bluesky">${icon('external', iconSize)}</a>
+  </div>`;
+}
+
+function renderPost(post, { lineAbove = false, lineBelow = false, isHidden = false } = {}) {
+  return html`<article class="post" data-path="${postPath(post)}">
+    <div class="gutter">
+      <div class="${lineAbove ? 'line line-above' : 'line-space'}"></div>
+      ${renderAvatar(post.author)}
+      ${lineBelow && html`<div class="line line-below"></div>`}
+    </div>
+    <div class="post-body">
+      ${renderByline(post, isHidden)}
+      ${renderPostContent(post)}
+      ${renderActions(post, 18)}
+    </div>
+  </article>`;
+}
+
+function renderPostContent(post) {
+  return html`${post.record.text && html`<div class="post-text" dir="auto">${renderRichText(post.record.text, post.record.facets)}</div>`}
+    ${post.embed && renderEmbed(post.embed, post.labels)}`;
+}
+
+function renderAnchorPost(post, hasAncestors) {
+  const { author } = post;
+  return html`<article class="anchor">
+    <div class="anchor-author ${!hasAncestors && 'first'}">
+      ${renderAvatar(author)}
+      <div class="names">
+        <a class="name" href="#${actorPath(author)}">${author.displayName || author.handle}${renderVerifiedBadge(author)}</a>
+        <a class="handle" href="#${actorPath(author)}">@${author.handle}</a>
+      </div>
+    </div>
+    ${renderPostContent(post)}
+    <div class="anchor-date">${formatFullDate(post.indexedAt)}</div>
+    <div class="stats">
+      <span><b>${compactNumber.format(post.repostCount)}</b> ${post.repostCount === 1 ? 'repost' : 'reposts'}</span>
+      <a href="#${postPath(post)}/quotes"><b>${compactNumber.format(post.quoteCount)}</b> ${post.quoteCount === 1 ? 'quote' : 'quotes'}</a>
+      <span><b>${compactNumber.format(post.likeCount)}</b> ${post.likeCount === 1 ? 'like' : 'likes'}</span>
+    </div>
+    ${renderActions(post, 22)}
+  </article>`;
+}
+
+function renderAncestor(ancestor, index) {
+  if (ancestor.kind === 'unavailable') return html`<div class="placeholder">Deleted or unavailable post</div>`;
+  return renderPost(ancestor.post, { lineAbove: index > 0, lineBelow: true, isHidden: ancestor.isHidden });
+}
+
+function renderReply({ node, isHidden }) {
+  if (isTreeView) return html`<section class="tree">${renderReplyTree(node, isHidden)}</section>`;
+  return renderReplyChain(node, isHidden);
+}
+
+// Like Bluesky's default view: each reply is followed by its top reply, and so on down.
+function renderReplyChain(firstNode, isHidden) {
+  const chain = [firstNode];
+  for (let next = sortNestedReplies(firstNode)[0]; next; next = sortNestedReplies(next)[0]) chain.push(next);
+
+  const hasMoreBelow = chain.at(-1).post.replyCount > 0;
+  return html`<section class="chain">
+    ${chain.map((node, index) => renderPost(node.post, {
+      lineAbove: index > 0,
+      lineBelow: index < chain.length - 1 || hasMoreBelow,
+      isHidden: isHidden && index === 0,
+    }))}
+    ${renderMoreRepliesLink(chain.at(-1))}
+  </section>`;
+}
+
+function renderReplyTree(node, isHidden) {
+  const replies = sortNestedReplies(node);
+  return html`${renderPost(node.post, { isHidden })}
+    <div class="children">${replies.map(reply => renderReplyTree(reply, false))}${renderMoreRepliesLink(node)}</div>`;
+}
+
+// Blocked replies are still counted, so a difference in the count shows there is more to open.
+function renderMoreRepliesLink(node) {
+  const missingCount = node.post.replyCount - visibleReplies(node).length;
+  if (missingCount <= 0) return null;
+  return html`<a class="more-replies" href="#${postPath(node.post)}">${icon('more', 18)} Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
+}
+
+function renderFeedItem({ post, reply, reason }) {
+  const isRepost = reason?.$type === 'app.bsky.feed.defs#reasonRepost';
+  const isPinned = reason?.$type === 'app.bsky.feed.defs#reasonPin';
+  const parent = !reason && reply?.parent;
+  const unblockedParent = parent && unblockedPostsByUri.get(parent.uri);
+  const parentPost = unblockedParent ?? (parent?.author?.handle && parent);
+  return html`<section>
+    ${isRepost && html`<a class="reason" href="#${actorPath(reason.by)}">${icon('repost', 13)} Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
+    ${isPinned && html`<div class="reason">Pinned</div>`}
+    ${parentPost && renderPost(parentPost, { lineBelow: true, isHidden: Boolean(unblockedParent) })}
+    ${parent && !parentPost && html`<div class="placeholder">Deleted or unavailable post</div>`}
+    ${renderPost(post, { lineAbove: Boolean(parentPost) })}
+  </section>`;
+}
+
+// ---------- Rendering: text and embeds ----------
+
+function renderRichText(text, facets = []) {
+  // Facet positions count UTF-8 bytes, not characters.
+  const bytes = new TextEncoder().encode(text);
+  const textBetween = (start, end) => new TextDecoder().decode(bytes.slice(start, end));
+  const parts = [];
+  let position = 0;
+  for (const { index, features } of [...facets].sort((a, b) => a.index.byteStart - b.index.byteStart)) {
+    if (index.byteStart < position) continue;
+    parts.push(textBetween(position, index.byteStart), renderFacet(features[0], textBetween(index.byteStart, index.byteEnd)));
+    position = index.byteEnd;
+  }
+  return [...parts, textBetween(position)];
+}
+
+function renderFacet(feature, text) {
+  switch (feature?.$type) {
+    case 'app.bsky.richtext.facet#mention': return html`<a href="#/profile/${feature.did}">${text}</a>`;
+    case 'app.bsky.richtext.facet#link': return renderLink(feature.uri, text);
+    case 'app.bsky.richtext.facet#tag': return renderLink(`https://bsky.app/hashtag/${encodeURIComponent(feature.tag)}`, text);
+    default: return text;
+  }
+}
+
+function renderLink(url, text) {
+  const internalPath = /^https:\/\/bsky\.app\/profile\/[^/]+(\/post\/[^/]+)?\/?$/.test(url) && pathFromLink(url);
+  if (internalPath) return html`<a href="#${internalPath}">${text}</a>`;
+  return html`<a href="${safeUrl(url)}" target="_blank" rel="noopener">${text}</a>`;
+}
+
+function renderDescription(description) {
+  const parts = description.split(/(https?:\/\/[^\s)]+|@(?:[\w-]+\.)+[a-z]+)/i);
+  return parts.map((part, index) => {
+    if (index % 2 === 0) return part;
+    return part.startsWith('@') ? html`<a href="#/profile/${part.slice(1)}">${part}</a>` : renderLink(part, part);
+  });
+}
+
+function renderEmbed(embed, labels = []) {
+  switch (embed.$type) {
+    case 'app.bsky.embed.record#view': return renderQuote(embed.record);
+    case 'app.bsky.embed.recordWithMedia#view': return [renderEmbed(embed.media, labels), renderQuote(embed.record.record)];
+  }
+  const media = renderMedia(embed);
+  if (!labels.some(label => SENSITIVE_LABELS.includes(label.val))) return media;
+  return html`<details class="embed media-warning"><summary>Sensitive media, click to show</summary>${media}</details>`;
+}
+
+function renderMedia(embed) {
+  switch (embed.$type) {
+    case 'app.bsky.embed.images#view':
+      return renderImages(embed.images.map(image => ({ ...image, thumbnail: image.thumb })));
+    case 'app.bsky.embed.gallery#view': return renderImages(embed.items);
+    case 'app.bsky.embed.video#view': return renderVideo(embed);
+    case 'app.bsky.embed.external#view': return renderLinkCard(embed.external);
+    default: return html`<div class="embed placeholder">Unsupported attachment</div>`;
+  }
+}
+
+function renderImages(images) {
+  return html`<div class="embed images ${images.length > 4 && 'gallery'}" data-count="${images.length}">
+    ${images.map(image => html`<button data-action="openImage" data-fullsize="${image.fullsize}" ${images.length === 1 && singleImageSize(image)}>
+      <img src="${image.thumbnail}" alt="${image.alt}" loading="lazy">
+    </button>`)}
+  </div>`;
+}
+
+// Tall images are narrowed until they are no taller than the column is wide, and cropped beyond 1:2.
+function singleImageSize({ aspectRatio }) {
+  const ratio = aspectRatio ? Math.max(aspectRatio.width / aspectRatio.height, 0.5) : 1;
+  return html`style="aspect-ratio: ${ratio}; width: ${Math.min(ratio, 1) * 100}%"`;
+}
+
+function renderVideo({ playlist, thumbnail, aspectRatio, alt }) {
+  const { width, height } = aspectRatio ?? { width: 16, height: 9 };
+  return html`<button class="embed video" data-action="playVideo" data-playlist="${playlist}" style="aspect-ratio: ${width} / ${height}" aria-label="Play video. ${alt}">
+    ${thumbnail && html`<img src="${thumbnail}" alt="" loading="lazy">`}
+    <span class="play">${icon('play', 28)}</span>
+  </button>`;
+}
+
+function renderLinkCard({ uri, title, description, thumb }) {
+  if (/^https:\/\/(media\.tenor\.com|static\.klipy\.com)\//.test(uri)) {
+    return renderImages([{ thumbnail: uri, fullsize: uri, alt: description, aspectRatio: gifAspectRatio(uri) }]);
+  }
+  return html`<a class="embed card link-card" href="${safeUrl(uri)}" target="_blank" rel="noopener">
+    ${thumb && html`<img src="${thumb}" alt="" loading="lazy">`}
+    <div>
+      <b dir="auto">${title || uri}</b>
+      ${description && html`<p dir="auto">${description}</p>`}
+      <small>${icon('globe', 12)} ${uri.match(/^https?:\/\/(?:www\.)?([^/?#]+)/i)?.[1]}</small>
+    </div>
+  </a>`;
+}
+
+function gifAspectRatio(url) {
+  const { searchParams } = new URL(url);
+  const width = Number(searchParams.get('ww'));
+  const height = Number(searchParams.get('hh'));
+  return width && height ? { width, height } : undefined;
+}
+
+function renderQuote(quote) {
+  switch (quote.$type) {
+    case 'app.bsky.embed.record#viewRecord':
+      return renderQuotedPost({ ...quote, record: quote.value, embed: quote.embeds?.[0] }, false);
+    case 'app.bsky.embed.record#viewBlocked': {
+      const post = unblockedPostsByUri.get(quote.uri);
+      return post ? renderQuotedPost(post, true) : renderQuotePlaceholder('Unavailable post');
+    }
+    case 'app.bsky.embed.record#viewNotFound': return renderQuotePlaceholder('Deleted post');
+    case 'app.bsky.embed.record#viewDetached': return renderQuotePlaceholder('Quote removed by its author');
+    default: return renderQuotedCollection(quote);
+  }
+}
+
+function renderQuotePlaceholder(message) {
+  return html`<div class="embed placeholder">${message}</div>`;
+}
+
+function renderQuotedPost(post, isHidden) {
+  const media = post.embed?.$type === 'app.bsky.embed.recordWithMedia#view' ? post.embed.media : post.embed;
+  const isNestedQuote = media?.$type === 'app.bsky.embed.record#view';
+  return html`<div class="embed card quote" data-path="${postPath(post)}">
+    ${renderQuoteByline(post, isHidden)}
+    ${renderPostContent({ ...post, embed: isNestedQuote ? undefined : media })}
+  </div>`;
+}
+
+function renderQuoteByline(post, isHidden) {
+  const { author } = post;
+  return html`<div class="byline">
+    ${renderAvatar(author)}
+    <a class="name" href="#${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
+    <a class="handle" href="#${actorPath(author)}">@${author.handle}</a>
+    <span class="time">${formatAge(post.indexedAt)}</span>
+    ${renderHiddenChip(isHidden)}
+  </div>`;
+}
+
+// Feeds, lists and starter packs have no page here, so they link to Bluesky.
+function renderQuotedCollection(quote) {
+  const creator = quote.creator ?? quote.author;
+  if (!creator) return renderQuotePlaceholder('Unsupported attachment');
+  const [, , , collection, key] = quote.uri.split('/');
+  const pathByCollection = {
+    'app.bsky.feed.generator': `/profile/${creator.did}/feed/${key}`,
+    'app.bsky.graph.list': `/profile/${creator.did}/lists/${key}`,
+    'app.bsky.graph.starterpack': `/starter-pack/${creator.did}/${key}`,
+  };
+  return html`<a class="embed card quote" href="https://bsky.app${pathByCollection[collection] ?? `/profile/${creator.did}`}" target="_blank" rel="noopener">
+    <b>${quote.displayName ?? quote.name ?? quote.record?.name ?? 'View on Bluesky'}</b>
+    <div class="handle">By @${creator.handle}</div>
+  </a>`;
+}
+
+// ---------- Screens ----------
+
+function renderHeader(title, action) {
+  return html`<header class="header">
+    <button class="icon-button" data-action="goBack" aria-label="Go back">${icon('back', 22)}</button>
+    <h1>${title}</h1>
+    ${action}
+  </header>`;
+}
+
+function showHome(view) {
+  view.append(toFragment(html`<div class="home">
+    <svg width="64" height="57" viewBox="0 0 64 57">${{ markup: document.querySelector('nav svg').innerHTML }}</svg>
+    <h1>Open a Bluesky thread</h1>
+    <p>See the whole conversation, including posts hidden because people blocked each other or you.</p>
+    <form>
+      <input name="link" placeholder="https://bsky.app/profile/…/post/…" aria-label="Bluesky link" autocomplete="off" autofocus>
+      <button class="primary-button">Open</button>
+    </form>
+  </div>`));
+  view.querySelector('input').focus();
+}
+
+async function showThread(view, actor, postKey) {
+  const treeToggle = html`<button class="icon-button" data-action="toggleTreeView" title="${isTreeView ? 'Show as list' : 'Show as tree'}">${icon('options', 20)}</button>`;
+  view.append(toFragment([renderHeader('Post', treeToggle), SPINNER]));
+
+  const did = await resolveDid(actor);
+  const thread = await fetchThread(`at://${did}/app.bsky.feed.post/${postKey}`, 6);
+  const ancestors = await loadAncestors(thread);
+  const ancestorPosts = ancestors.filter(ancestor => ancestor.kind === 'post').map(ancestor => ancestor.post);
+  await loadBlockedPosts([...postsInThread(thread), ...ancestorPosts].flatMap(blockedQuoteUris));
+
+  view.querySelector('.spinner').replaceWith(toFragment(html`
+    ${ancestors.map(renderAncestor)}
+    ${renderAnchorPost(thread.post, ancestors.length > 0)}
+    <div class="replies"></div>`));
+  if (ancestors.length > 0) view.querySelector('.anchor').scrollIntoView();
+  await appendBatches(view.querySelector('.replies'), replyBatches(thread));
+}
+
+async function showQuotes(view, actor, postKey) {
+  view.append(toFragment([renderHeader('Quotes'), html`<div class="feed"></div>`]));
+  const did = await resolveDid(actor);
+  await appendBatches(view.querySelector('.feed'), quoteBatches(`at://${did}/app.bsky.feed.post/${postKey}`));
+}
+
+async function showProfile(view, actor) {
+  view.append(toFragment([renderHeader('Profile'), SPINNER]));
+  const profile = await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor });
+  view.querySelector('.spinner').replaceWith(toFragment(renderProfile(profile)));
+  await showProfileTab(view, 'posts_and_author_threads');
+}
+
+function renderProfile(profile) {
+  const stat = (count, singular, plural) =>
+    html`<span><b>${compactNumber.format(count ?? 0)}</b> ${count === 1 ? singular : plural}</span>`;
+  return html`<div class="banner">${profile.banner && html`<img src="${profile.banner}" alt="">`}</div>
+    <div class="profile" data-did="${profile.did}">
+      <div class="profile-top">
+        <div class="avatar">${profile.avatar && html`<img src="${profile.avatar}" alt="">`}</div>
+        <a class="secondary-button" href="https://bsky.app${actorPath(profile)}" target="_blank" rel="noopener">Open in Bluesky</a>
+      </div>
+      <h2>${profile.displayName || profile.handle}${renderVerifiedBadge(profile)}</h2>
+      <div class="handle" style="padding: 0">@${profile.handle}</div>
+      <div class="profile-stats">
+        ${stat(profile.followersCount, 'follower', 'followers')}
+        ${stat(profile.followsCount, 'following', 'following')}
+        ${stat(profile.postsCount, 'post', 'posts')}
+      </div>
+      ${profile.description && html`<div class="description" dir="auto">${renderDescription(profile.description)}</div>`}
+    </div>
+    <div class="tabs" role="tablist">
+      ${Object.entries(PROFILE_TABS).map(([filter, name]) =>
+        html`<button role="tab" data-action="openProfileTab" data-filter="${filter}"><span>${name}</span></button>`)}
+    </div>
+    <div class="feed"></div>`;
+}
+
+async function showProfileTab(view, filter) {
+  for (const tab of view.querySelectorAll('.tabs button')) {
+    tab.setAttribute('aria-selected', tab.dataset.filter === filter);
+  }
+  // A new element, so a tab that is still loading keeps writing to the old, detached one.
+  const feed = document.createElement('div');
+  feed.className = 'feed';
+  view.querySelector('.feed').replaceWith(feed);
+  await appendBatches(feed, feedBatches(view.querySelector('.profile').dataset.did, filter));
+}
+
+async function appendBatches(container, batches) {
+  container.append(toFragment(SPINNER));
+  const spinner = container.lastElementChild;
+  for await (const batch of batches) {
+    spinner.before(toFragment(batch));
+    await scrolledNear(spinner);
+  }
+  spinner.remove();
+  if (!container.hasChildNodes() && container.matches('.feed')) {
+    container.append(toFragment(html`<p class="note">Nothing here yet.</p>`));
+  }
+}
+
+function scrolledNear(element) {
+  return new Promise(resolve => {
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.at(-1).isIntersecting) return;
+      observer.disconnect();
+      resolve();
+    }, { rootMargin: `${PRELOAD_DISTANCE_PX}px` });
+    observer.observe(element);
+  });
+}
+
+// ---------- Navigation ----------
+
+// Screens stay in memory, so going back is instant and keeps the scroll position.
+const visitedScreens = new Map();
+let currentScreenKey;
+let isTreeView = false;
+
+function openCurrentScreen() {
+  if (currentScreenKey) {
+    visitedScreens.set(currentScreenKey, { view: column.firstElementChild, scrollY: window.scrollY });
+  }
+  if (!history.state) {
+    history.replaceState({ screenKey: `${Date.now()}-${Math.random()}`, isFirstScreen: !currentScreenKey }, '');
+  }
+  currentScreenKey = history.state.screenKey;
+
+  const visitedScreen = visitedScreens.get(currentScreenKey);
+  if (!visitedScreen) return loadCurrentScreen();
+  column.replaceChildren(visitedScreen.view);
+  window.scrollTo(0, visitedScreen.scrollY);
+}
+
+async function loadCurrentScreen() {
+  const view = document.createElement('div');
+  column.replaceChildren(view);
+  window.scrollTo(0, 0);
+  await showErrorsIn(view, () => showScreen(view, decodeURIComponent(location.hash.slice(1))));
+}
+
+function showScreen(view, path) {
+  const [, , actor, , postKey, subpage] = path.split('/');
+  if (!actor) return showHome(view);
+  if (!postKey) return showProfile(view, actor);
+  if (subpage === 'quotes') return showQuotes(view, actor, postKey);
+  return showThread(view, actor, postKey);
+}
+
+async function showErrorsIn(view, load) {
+  try {
+    await load();
+  } catch (error) {
+    console.error('Could not load screen', { hash: location.hash, error });
+    for (const spinner of view.querySelectorAll('.spinner')) spinner.remove();
+    view.append(toFragment(html`<div class="placeholder">${error.code === 'NotFound' ? 'Post not found' : error.message}</div>
+      <p class="note"><button class="secondary-button" data-action="reload">Try again</button></p>`));
+  }
+}
+
+// ---------- Interaction ----------
+
+const ACTIONS = {
+  goBack() {
+    if (history.state.isFirstScreen) location.hash = '/';
+    else history.back();
+  },
+  reload: loadCurrentScreen,
+  toggleTreeView() {
+    isTreeView = !isTreeView;
+    loadCurrentScreen();
+  },
+  openProfileTab(button) {
+    const view = column.firstElementChild;
+    showErrorsIn(view, () => showProfileTab(view, button.dataset.filter));
+  },
+  async copyLink(button) {
+    await navigator.clipboard.writeText(button.dataset.url);
+    showToast('Copied to clipboard');
+  },
+  openImage(button) {
+    showInLightbox(button);
+    lightbox.showModal();
+  },
+  async playVideo(button) {
+    const container = document.createElement('div');
+    container.className = button.className;
+    container.style.cssText = button.style.cssText;
+    const video = Object.assign(document.createElement('video'), { controls: true, autoplay: true, playsInline: true });
+    container.append(video);
+    button.replaceWith(container);
+    await attachVideoStream(video, button.dataset.playlist);
+  },
+};
+
+async function attachVideoStream(video, playlistUrl) {
+  if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = playlistUrl;
+    return;
+  }
+  const { default: Hls } = await import(HLS_PLAYER_URL);
+  const player = new Hls();
+  player.loadSource(playlistUrl);
+  player.attachMedia(video);
+}
+
+let lightboxButton;
+
+function showInLightbox(button) {
+  lightboxButton = button;
+  lightbox.querySelector('img').src = button.dataset.fullsize;
+  lightbox.querySelector('p').textContent = button.querySelector('img').alt;
+}
+
+function showToast(message) {
+  document.body.append(toFragment(html`<div class="toast">${message}</div>`));
+  const toast = document.body.lastElementChild;
+  setTimeout(() => toast.remove(), TOAST_DURATION_MS);
+}
+
+document.addEventListener('click', event => {
+  const actionButton = event.target.closest('[data-action]');
+  if (actionButton) return ACTIONS[actionButton.dataset.action](actionButton);
+  if (event.target.closest('a, button, summary, video') || getSelection().toString()) return;
+  const post = event.target.closest('[data-path]');
+  if (post) location.hash = post.dataset.path;
+});
+
+document.addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target;
+  form.querySelector('.form-error')?.remove();
+  const path = pathFromLink(form.elements.link.value.trim());
+  if (!path) return form.append(toFragment(html`<p class="form-error">That doesn't look like a Bluesky link or handle.</p>`));
+  form.reset();
+  location.hash = path;
+});
+
+lightbox.addEventListener('click', () => lightbox.close());
+lightbox.addEventListener('keydown', event => {
+  const sibling = { ArrowRight: 'nextElementSibling', ArrowLeft: 'previousElementSibling' }[event.key];
+  if (sibling && lightboxButton[sibling]) showInLightbox(lightboxButton[sibling]);
+});
+
+history.scrollRestoration = 'manual';
+window.addEventListener('hashchange', openCurrentScreen);
+openCurrentScreen();
+</script>
+</body>
+</html>
