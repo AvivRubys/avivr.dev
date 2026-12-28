@@ -203,7 +203,7 @@ dialog p { height: 80px; padding: 12px 24px; overflow: auto; text-align: center;
 </head>
 <body>
 <nav>
-  <a href="#/" aria-label="Home"><svg width="32" height="28" viewBox="0 0 64 57"><path d="M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z"/></svg></a>
+  <a href="/" aria-label="Home"><svg width="32" height="28" viewBox="0 0 64 57"><path d="M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z"/></svg></a>
   <form><input name="link" placeholder="Paste a Bluesky link" aria-label="Bluesky link" autocomplete="off"></form>
 </nav>
 <main></main>
@@ -476,7 +476,7 @@ function postPath(post) {
 
 // Links come from other people's posts, so anything but http(s), such as javascript:, is dropped.
 function safeUrl(url) {
-  return /^https?:\/\//i.test(url) ? url : '#/';
+  return /^https?:\/\//i.test(url) ? url : 'about:blank';
 }
 
 // Accepts post and profile links from bsky.app (or apps with the same paths), at:// addresses and bare handles.
@@ -484,7 +484,7 @@ function pathFromLink(link) {
   const match = link.match(/(?:\/profile\/|^at:\/\/)([^/\s?#]+)(?:\/(?:app\.bsky\.feed\.)?post\/([^/\s?#]+))?/);
   if (match) {
     const [, actor, postKey] = match;
-    return `/profile/${decodeURIComponent(actor)}${postKey ? `/post/${postKey}` : ''}`;
+    return `/profile/${actor}${postKey ? `/post/${postKey}` : ''}`;
   }
   const handle = link.match(/^@?((?:[\w-]+\.)+[a-z][\w-]*)$/i)?.[1];
   return handle ? `/profile/${handle}` : null;
@@ -494,7 +494,7 @@ function pathFromLink(link) {
 
 function renderAvatar(author) {
   const image = author.avatar?.replace('/img/avatar/', '/img/avatar_thumbnail/');
-  return html`<a class="avatar" href="#${actorPath(author)}">${image && html`<img src="${image}" alt="" loading="lazy">`}</a>`;
+  return html`<a class="avatar" href="${actorPath(author)}">${image && html`<img src="${image}" alt="" loading="lazy">`}</a>`;
 }
 
 function renderVerifiedBadge(author) {
@@ -510,9 +510,9 @@ function renderHiddenChip(isHidden) {
 function renderByline(post, isHidden) {
   const { author } = post;
   return html`<div class="byline">
-    <a class="name" href="#${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
-    <a class="handle" href="#${actorPath(author)}">@${author.handle}</a>
-    <a class="time" href="#${postPath(post)}" title="${formatFullDate(post.indexedAt)}">${formatAge(post.indexedAt)}</a>
+    <a class="name" href="${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
+    <a class="handle" href="${actorPath(author)}">@${author.handle}</a>
+    <a class="time" href="${postPath(post)}" title="${formatFullDate(post.indexedAt)}">${formatAge(post.indexedAt)}</a>
     ${renderHiddenChip(isHidden)}
   </div>`;
 }
@@ -555,15 +555,15 @@ function renderAnchorPost(post, hasAncestors) {
     <div class="anchor-author ${!hasAncestors && 'first'}">
       ${renderAvatar(author)}
       <div class="names">
-        <a class="name" href="#${actorPath(author)}">${author.displayName || author.handle}${renderVerifiedBadge(author)}</a>
-        <a class="handle" href="#${actorPath(author)}">@${author.handle}</a>
+        <a class="name" href="${actorPath(author)}">${author.displayName || author.handle}${renderVerifiedBadge(author)}</a>
+        <a class="handle" href="${actorPath(author)}">@${author.handle}</a>
       </div>
     </div>
     ${renderPostContent(post)}
     <div class="anchor-date">${formatFullDate(post.indexedAt)}</div>
     <div class="stats">
       <span><b>${compactNumber.format(post.repostCount)}</b> ${post.repostCount === 1 ? 'repost' : 'reposts'}</span>
-      <a href="#${postPath(post)}/quotes"><b>${compactNumber.format(post.quoteCount)}</b> ${post.quoteCount === 1 ? 'quote' : 'quotes'}</a>
+      <a href="${postPath(post)}/quotes"><b>${compactNumber.format(post.quoteCount)}</b> ${post.quoteCount === 1 ? 'quote' : 'quotes'}</a>
       <span><b>${compactNumber.format(post.likeCount)}</b> ${post.likeCount === 1 ? 'like' : 'likes'}</span>
     </div>
     ${renderActions(post, 22)}
@@ -606,7 +606,7 @@ function renderReplyTree(node, isHidden) {
 function renderMoreRepliesLink(node) {
   const missingCount = node.post.replyCount - visibleReplies(node).length;
   if (missingCount <= 0) return null;
-  return html`<a class="more-replies" href="#${postPath(node.post)}">${icon('more', 18)} Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
+  return html`<a class="more-replies" href="${postPath(node.post)}">${icon('more', 18)} Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
 }
 
 function renderFeedItem({ post, reply, reason }) {
@@ -616,7 +616,7 @@ function renderFeedItem({ post, reply, reason }) {
   const unblockedParent = parent && unblockedPostsByUri.get(parent.uri);
   const parentPost = unblockedParent ?? (parent?.author?.handle && parent);
   return html`<section>
-    ${isRepost && html`<a class="reason" href="#${actorPath(reason.by)}">${icon('repost', 13)} Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
+    ${isRepost && html`<a class="reason" href="${actorPath(reason.by)}">${icon('repost', 13)} Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
     ${isPinned && html`<div class="reason">Pinned</div>`}
     ${parentPost && renderPost(parentPost, { lineBelow: true, isHidden: Boolean(unblockedParent) })}
     ${parent && !parentPost && html`<div class="placeholder">Deleted or unavailable post</div>`}
@@ -642,7 +642,7 @@ function renderRichText(text, facets = []) {
 
 function renderFacet(feature, text) {
   switch (feature?.$type) {
-    case 'app.bsky.richtext.facet#mention': return html`<a href="#/profile/${feature.did}">${text}</a>`;
+    case 'app.bsky.richtext.facet#mention': return html`<a href="/profile/${feature.did}">${text}</a>`;
     case 'app.bsky.richtext.facet#link': return renderLink(feature.uri, text);
     case 'app.bsky.richtext.facet#tag': return renderLink(`https://bsky.app/hashtag/${encodeURIComponent(feature.tag)}`, text);
     default: return text;
@@ -651,7 +651,7 @@ function renderFacet(feature, text) {
 
 function renderLink(url, text) {
   const internalPath = /^https:\/\/bsky\.app\/profile\/[^/]+(\/post\/[^/]+)?\/?$/.test(url) && pathFromLink(url);
-  if (internalPath) return html`<a href="#${internalPath}">${text}</a>`;
+  if (internalPath) return html`<a href="${internalPath}">${text}</a>`;
   return html`<a href="${safeUrl(url)}" target="_blank" rel="noopener">${text}</a>`;
 }
 
@@ -659,7 +659,7 @@ function renderDescription(description) {
   const parts = description.split(/(https?:\/\/[^\s)]+|@(?:[\w-]+\.)+[a-z]+)/i);
   return parts.map((part, index) => {
     if (index % 2 === 0) return part;
-    return part.startsWith('@') ? html`<a href="#/profile/${part.slice(1)}">${part}</a>` : renderLink(part, part);
+    return part.startsWith('@') ? html`<a href="/profile/${part.slice(1)}">${part}</a>` : renderLink(part, part);
   });
 }
 
@@ -758,8 +758,8 @@ function renderQuoteByline(post, isHidden) {
   const { author } = post;
   return html`<div class="byline">
     ${renderAvatar(author)}
-    <a class="name" href="#${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
-    <a class="handle" href="#${actorPath(author)}">@${author.handle}</a>
+    <a class="name" href="${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
+    <a class="handle" href="${actorPath(author)}">@${author.handle}</a>
     <span class="time">${formatAge(post.indexedAt)}</span>
     ${renderHiddenChip(isHidden)}
   </div>`;
@@ -820,6 +820,12 @@ async function showThread(view, actor, postKey) {
     <div class="replies"></div>`));
   if (ancestors.length > 0) view.querySelector('.anchor').scrollIntoView();
   await appendBatches(view.querySelector('.replies'), replyBatches(thread));
+}
+
+function showUnsupportedPage(view) {
+  const blueskyUrl = `https://bsky.app${location.pathname}${location.search}`;
+  view.append(toFragment([renderHeader('Not available here'), html`<div class="placeholder">This viewer only shows posts, quotes and profiles.</div>
+    <p class="note"><a class="secondary-button" href="${blueskyUrl}">Open this page in Bluesky</a></p>`]));
 }
 
 async function showQuotes(view, actor, postKey) {
@@ -897,6 +903,12 @@ function scrolledNear(element) {
 
 // ---------- Navigation ----------
 
+function navigateTo(path) {
+  if (path === location.pathname) return;
+  history.pushState(null, '', path);
+  openCurrentScreen();
+}
+
 // Screens stay in memory, so going back is instant and keeps the scroll position.
 const visitedScreens = new Map();
 let currentScreenKey;
@@ -921,22 +933,26 @@ async function loadCurrentScreen() {
   const view = document.createElement('div');
   column.replaceChildren(view);
   window.scrollTo(0, 0);
-  await showErrorsIn(view, () => showScreen(view, decodeURIComponent(location.hash.slice(1))));
+  await showErrorsIn(view, () => showScreen(view));
 }
 
-function showScreen(view, path) {
-  const [, , actor, , postKey, subpage] = path.split('/');
-  if (!actor) return showHome(view);
-  if (!postKey) return showProfile(view, actor);
+// Paths match bsky.app, so swapping the domain in a link opens the same page here.
+function showScreen(view) {
+  const [section, actor, page, postKey, subpage] = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  if (!section) return showHome(view);
+  if (section !== 'profile' || !actor) return showUnsupportedPage(view);
+  if (!page) return showProfile(view, actor);
+  if (page !== 'post' || !postKey) return showUnsupportedPage(view);
+  if (!subpage) return showThread(view, actor, postKey);
   if (subpage === 'quotes') return showQuotes(view, actor, postKey);
-  return showThread(view, actor, postKey);
+  return showUnsupportedPage(view);
 }
 
 async function showErrorsIn(view, load) {
   try {
     await load();
   } catch (error) {
-    console.error('Could not load screen', { hash: location.hash, error });
+    console.error('Could not load screen', { path: location.pathname, error });
     for (const spinner of view.querySelectorAll('.spinner')) spinner.remove();
     view.append(toFragment(html`<div class="placeholder">${error.code === 'NotFound' ? 'Post not found' : error.message}</div>
       <p class="note"><button class="secondary-button" data-action="reload">Try again</button></p>`));
@@ -947,7 +963,7 @@ async function showErrorsIn(view, load) {
 
 const ACTIONS = {
   goBack() {
-    if (history.state.isFirstScreen) location.hash = '/';
+    if (history.state.isFirstScreen) navigateTo('/');
     else history.back();
   },
   reload: loadCurrentScreen,
@@ -1006,9 +1022,15 @@ function showToast(message) {
 document.addEventListener('click', event => {
   const actionButton = event.target.closest('[data-action]');
   if (actionButton) return ACTIONS[actionButton.dataset.action](actionButton);
+  const internalLink = event.target.closest('a[href^="/"]');
+  const opensNewTab = event.metaKey || event.ctrlKey || event.shiftKey;
+  if (internalLink && !opensNewTab) {
+    event.preventDefault();
+    return navigateTo(internalLink.getAttribute('href'));
+  }
   if (event.target.closest('a, button, summary, video') || getSelection().toString()) return;
   const post = event.target.closest('[data-path]');
-  if (post) location.hash = post.dataset.path;
+  if (post) navigateTo(post.dataset.path);
 });
 
 document.addEventListener('submit', event => {
@@ -1018,7 +1040,7 @@ document.addEventListener('submit', event => {
   const path = pathFromLink(form.elements.link.value.trim());
   if (!path) return form.append(toFragment(html`<p class="form-error">That doesn't look like a Bluesky link or handle.</p>`));
   form.reset();
-  location.hash = path;
+  navigateTo(path);
 });
 
 lightbox.addEventListener('click', () => lightbox.close());
@@ -1028,7 +1050,7 @@ lightbox.addEventListener('keydown', event => {
 });
 
 history.scrollRestoration = 'manual';
-window.addEventListener('hashchange', openCurrentScreen);
+window.addEventListener('popstate', openCurrentScreen);
 openCurrentScreen();
 </script>
 </body>
