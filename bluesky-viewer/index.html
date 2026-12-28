@@ -113,7 +113,8 @@ body:has(.home) nav { display: none; }
 }
 .post-text { white-space: pre-wrap; }
 .post-text a, .description a { color: var(--link); }
-.reason { display: flex; align-items: center; gap: 4px; padding: 8px 16px 0 54px; margin-bottom: -6px; color: var(--text-muted); font-size: 13.1px; line-height: 17px; font-weight: 500; }
+.post:hover, .reason:has(+ .post:hover) { background: var(--surface); }
+.reason { position: relative; display: flex; align-items: center; gap: 4px; padding: 8px 16px 0 54px; margin-bottom: -6px; color: var(--text-muted); font-size: 13.1px; line-height: 17px; font-weight: 500; }
 
 .actions { display: flex; align-items: center; margin: 6px 0 0 -4px; color: var(--icon); font-size: 13.1px; }
 .actions > span { flex: 0 1 109px; display: flex; align-items: center; gap: 4px; padding: 4px; }
@@ -137,14 +138,12 @@ body:has(.home) nav { display: none; }
 .replies > section, .replies > .note, .feed > section { border-top: 1px solid var(--border); }
 .replies { border-top: 1px solid var(--border); }
 .replies > :first-child, .feed > :first-child { border-top: 0; }
-.feed > section:hover, .replies > section.chain:hover { background: var(--surface); }
 .more-replies { display: flex; align-items: center; gap: 8px; padding: 4px 16px 12px 28px; color: var(--link); }
 .link-button { color: var(--link); }
 .note { padding: 14px 16px; color: var(--text-muted); font-size: 13.1px; }
 
 .tree { padding: 0 0 6px; }
 .tree .post { padding-right: 16px; gap: 8px; }
-.tree .post:hover { background: var(--surface); }
 .tree .gutter { width: 24px; padding-top: 8px; }
 .tree .line-space { display: none; }
 .tree .avatar { width: 24px; height: 24px; }
