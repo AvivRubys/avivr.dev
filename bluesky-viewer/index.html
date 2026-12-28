@@ -201,6 +201,7 @@ body:has(.home) nav { display: none; }
 .tabs [aria-selected=true] span { border-color: var(--primary); }
 
 .spinner { width: 28px; height: 28px; margin: 28px auto; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; }
+section .spinner { width: 18px; height: 18px; margin: 4px 0 14px 28px; border-width: 2px; }
 @keyframes spin { to { transform: rotate(1turn); } }
 .toast { position: fixed; bottom: 80px; left: 50%; translate: -50%; z-index: 3; padding: 12px 18px; border-radius: 10px; background: var(--text); color: var(--background); font-weight: 500; }
 dialog { width: 100vw; height: 100vh; max-width: none; max-height: none; border: 0; padding: 0; background: rgb(0 0 0 / .92); color: #fff; }
@@ -331,6 +332,13 @@ function repliesOf(post) {
   const isBySameAuthor = reply => reply.author.did === post.author.did;
   return replies.sort((a, b) =>
     pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
+}
+
+// Blocked replies are still counted, so a higher count than we have means there may be more to load.
+function mayHaveMoreReplies(post) {
+  const [listKey] = replyList(post);
+  const isDone = wholeThreadUris.has(rootUriOf(post)) || progressByKey.get(listKey)?.kind === 'done';
+  return !isDone && post.replyCount > repliesOf(post).length;
 }
 
 // The posts on a thread's screen: its ancestors, the opened post, and its replies in the current view.
@@ -540,7 +548,10 @@ function replyList(post) {
   return [`replies ${post.uri}`, async (cursor = { pageNumber: 0 }) => {
     if (await loadWholeThread(rootUriOf(post))) return undefined;
 
-    const { uris, nextPosition } = await fetchBacklinks(post.uri, REPLY_SOURCE, cursor.position);
+    const [{ uris, nextPosition }] = await Promise.all([
+      fetchBacklinks(post.uri, REPLY_SOURCE, cursor.position),
+      listedReplyUrisByParent.has(post.uri) || loadThreadView(post.uri),
+    ]);
     const newUris = uris.filter(uri => !postsByUri.has(uri));
     for (const uri of newUris) pageNumberByReplyUri.set(uri, cursor.pageNumber);
     await loadPosts(newUris);
@@ -668,9 +679,10 @@ function WhenNearScreen({ load, children }) {
   return html`<div class="next-page" ref=${element}>${children}</div>`;
 }
 
-function NextPage({ list: [listKey, loadPage], failureTitle, children }) {
+function NextPage({ list: [listKey, loadPage], failureTitle, failureFallback, children }) {
   const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
   if (progress.kind === 'done') return children;
+  if (progress.kind === 'failed' && failureFallback) return failureFallback;
   if (progress.kind === 'failed') {
     const retry = () => {
       progressByKey.set(listKey, { kind: 'idle', cursor: progress.cursor });
@@ -1028,7 +1040,7 @@ function ReplyChain({ post }) {
   const lastPost = chain.at(-1);
   return html`
     ${chain.map((chainPost, index) => html`<${Post} key=${chainPost.uri} post=${chainPost}
-      lineAbove=${index > 0} lineBelow=${chainPost !== lastPost || lastPost.replyCount > 0} />`)}
+      lineAbove=${index > 0} lineBelow=${chainPost !== lastPost || mayHaveMoreReplies(lastPost)} />`)}
     <${MoreReplies} post=${lastPost} />`;
 }
 
@@ -1040,11 +1052,12 @@ function ReplyTree({ post }) {
     </div>`;
 }
 
-// Blocked replies are still counted, so a difference in the count shows there is more to open.
+// Loads the replies that are still missing as they come near the screen.
 function MoreReplies({ post }) {
+  if (!mayHaveMoreReplies(post)) return null;
   const missingCount = post.replyCount - repliesOf(post).length;
-  if (missingCount <= 0) return null;
-  return html`<a class="more-replies" href=${postPath(post)}><${Icon} name="more" size="18" /> Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
+  const link = html`<a class="more-replies" href=${postPath(post)}><${Icon} name="more" size="18" /> Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
+  return html`<${NextPage} list=${replyList(post)} failureFallback=${link} />`;
 }
 
 function Quotes({ screen }) {
