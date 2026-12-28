@@ -220,6 +220,8 @@ const REPLAY_WINDOW_MS = 72 * 60 * 60 * 1000;
 const REPLAY_HEAD_START_MS = 2000;
 // It normally answers within a second.
 const REPLAY_TIMEOUT_MS = 3000;
+// In this time the server gets through about two hours of posts.
+const REPLY_SEARCH_DURATION_MS = 60_000;
 const HLS_PLAYER_URL = 'https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.light.mjs';
 
 const MAX_POSTS_PER_REQUEST = 25;
@@ -496,17 +498,21 @@ function isInReplayWindow(uri) {
   return date !== null && Date.now() - date < REPLAY_WINDOW_MS;
 }
 
-function openReplay(replayUrl, dids, startPostKey) {
+function openReplay(replayUrl, dids, startMicroseconds) {
   const url = new URL(replayUrl);
   for (const did of dids) url.searchParams.append('wantedDids', did);
   url.searchParams.set('wantedCollections', 'app.bsky.feed.post');
-  url.searchParams.set('cursor', (dateFromPostKey(startPostKey) - REPLAY_HEAD_START_MS) * 1000);
+  url.searchParams.set('cursor', startMicroseconds);
   return new WebSocket(url);
+}
+
+function replayStart(postKey) {
+  return (dateFromPostKey(postKey) - REPLAY_HEAD_START_MS) * 1000;
 }
 
 function replayPost(replayUrl, did, postKey) {
   return new Promise(resolve => {
-    const socket = openReplay(replayUrl, [did], postKey);
+    const socket = openReplay(replayUrl, [did], replayStart(postKey));
     const timer = setTimeout(() => socket.close(), REPLAY_TIMEOUT_MS);
     socket.onclose = () => {
       clearTimeout(timer);
@@ -668,6 +674,27 @@ function replyList(post) {
     await loadPosts(newUris);
     checkForHiddenReplies(postsShownWith(post));
     return nextPosition && { position: nextPosition, pageNumber: cursor.pageNumber + 1 };
+  }];
+}
+
+// Nothing points at a deleted reply that nobody answered. This replays what the people in the thread posted since it began.
+function deletedReplySearch(rootUri) {
+  return [`deleted replies ${rootUri}`, async (startMicroseconds = replayStart(rootUri.split('/').at(-1))) => {
+    const dids = new Set(postsInThread(rootUri).map(post => post.author.did));
+    const socket = openReplay(REPLAY_URLS[0], dids, startMicroseconds);
+    let reachedMicroseconds = startMicroseconds;
+    socket.onmessage = ({ data }) => {
+      const { did, commit, time_us } = JSON.parse(data);
+      reachedMicroseconds = time_us;
+      if (commit?.operation !== 'create' || commit.record.reply?.root.uri !== rootUri) return;
+      loadInBackground(recoverDeletedPosts([`at://${did}/${commit.collection}/${commit.rkey}`]));
+    };
+    await new Promise((resolve, reject) => {
+      socket.onerror = () => reject(new Error('The replay server is not available'));
+      socket.onclose = resolve;
+      setTimeout(() => socket.close(), REPLY_SEARCH_DURATION_MS);
+    });
+    return reachedMicroseconds > startMicroseconds ? reachedMicroseconds : undefined;
   }];
 }
 
@@ -1165,6 +1192,22 @@ function Replies({ post }) {
       <div class="children"><${ReplySections} replies=${repliesOf({ uri })} /></div>
     </section>`)}
     <${NextPage} list=${replyList(post)} loadingCount=${missingReplyCount(post)} failureTitle="Couldn't load hidden replies"><${MissingRepliesNote} post=${post} /><//>
+    <${DeletedReplySearch} rootUri=${rootUriOf(post)} />
+  </div>`;
+}
+
+function DeletedReplySearch({ rootUri }) {
+  if (!isInReplayWindow(rootUri)) return null;
+
+  const [listKey, loadPage] = deletedReplySearch(rootUri);
+  const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
+  if (progress.kind === 'loading') return html`<p class="note">Looking for deleted replies. This takes a minute.</p>`;
+  if (progress.kind === 'done') return html`<p class="note">Finished looking for deleted replies.</p>`;
+
+  const label = progress.cursor ? `Keep looking, from ${formatFullDate(progress.cursor / 1000)}` : 'Look for deleted replies';
+  return html`<div class="note">
+    ${progress.kind === 'failed' && `Couldn't look for deleted replies (${progress.message}). `}
+    <button class="secondary-button" onClick=${() => loadNextPage(listKey, loadPage)}>${label}</button>
   </div>`;
 }
 
