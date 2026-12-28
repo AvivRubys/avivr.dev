@@ -444,8 +444,12 @@ async function loadPostChunk(uris) {
   addPosts(posts);
 }
 
+function threadViewKey(uri, depth) {
+  return `thread ${uri} ${depth}`;
+}
+
 function loadThreadView(uri, depth = THREAD_VIEW_DEPTH) {
-  return loadOnce(`thread ${uri} ${depth}`, async () => {
+  return loadOnce(threadViewKey(uri, depth), async () => {
     const { thread } = await fetchJson(BLUESKY_API, 'app.bsky.feed.getPostThread', {
       uri, depth, parentHeight: MAX_PARENTS_FROM_BLUESKY,
     });
@@ -525,11 +529,13 @@ function openedThread(actor, postKey) {
     const uri = postUri(actor, postKey);
     const knownPost = postsByUri.get(uri);
     const isWhole = knownPost && wholeThreadUris.has(rootUriOf(knownPost));
-    const replies = isWhole || loadThreadView(uri);
+    const threadView = isWhole ? undefined : loadThreadView(uri);
     // Without its replies, the post arrives several times sooner, and everything else can start loading.
     const post = knownPost ?? await loadThreadView(uri, 0);
     didsByHandle.set(actor, post.author.did);
-    await Promise.all([replies, loadAncestors(post), loadNextPage(...replyList(post))]);
+    // A link has the author's handle, but the rest of the code asks by DID. This makes both the same request.
+    if (threadView) loadOnce(threadViewKey(post.uri, THREAD_VIEW_DEPTH), () => threadView);
+    await Promise.all([threadView, loadAncestors(post), loadNextPage(...replyList(post))]);
   }];
 }
 
