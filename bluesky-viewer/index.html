@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Bluesky viewer</title>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/htm@3.1.1/preact/standalone.module.js">
+<link rel="preconnect" href="https://public.api.bsky.app" crossorigin>
+<link rel="preconnect" href="https://constellation.microcosm.blue" crossorigin>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -4 64 64'%3E%3Cpath fill='%23006AFF' d='M13.873 3.805C21.21 9.332 29.103 20.537 32 26.55v15.882c0-.338-.13.044-.41.867-1.512 4.456-7.418 21.847-20.923 7.944-7.111-7.32-3.819-14.64 9.125-16.85-7.405 1.264-15.73-.825-18.014-9.015C1.12 23.022 0 8.51 0 6.55 0-3.268 8.579-.182 13.873 3.805ZM50.127 3.805C42.79 9.332 34.897 20.537 32 26.55v15.882c0-.338.13.044.41.867 1.512 4.456 7.418 21.847 20.923 7.944 7.111-7.32 3.819-14.64-9.125-16.85 7.405 1.264 15.73-.825 18.014-9.015C62.88 23.022 64 8.51 64 6.55c0-9.818-8.578-6.732-13.873-2.745Z'/%3E%3C/svg%3E">
 <style>
 @font-face {
@@ -30,6 +33,8 @@
 }
 
 * { box-sizing: border-box; margin: 0; }
+/* The script keeps the post being read in place, so the browser shouldn't also try. */
+html { overflow-anchor: none; }
 body {
   display: grid; grid-template-columns: 60px 602px 278px; justify-content: center;
   background: var(--background); color: var(--text);
@@ -129,10 +134,12 @@ body:has(.home) nav { display: none; }
 
 /* Leaves enough room to scroll the opened post to the top, even with few replies. */
 .replies { min-height: 100vh; }
-.replies > *, .feed > * { border-top: 1px solid var(--border); }
-.feed > :first-child { border-top: 0; }
+.replies > section, .replies > .note, .feed > section { border-top: 1px solid var(--border); }
+.replies { border-top: 1px solid var(--border); }
+.replies > :first-child, .feed > :first-child { border-top: 0; }
 .feed > section:hover, .replies > section.chain:hover { background: var(--surface); }
 .more-replies { display: flex; align-items: center; gap: 8px; padding: 4px 16px 12px 28px; color: var(--link); }
+.link-button { color: var(--link); }
 .note { padding: 14px 16px; color: var(--text-muted); font-size: 13.1px; }
 
 .tree { padding: 0 0 6px; }
@@ -210,6 +217,8 @@ dialog p { height: 80px; padding: 12px 24px; overflow: auto; text-align: center;
 <dialog><img alt=""><p></p></dialog>
 
 <script type="module">
+import { html, render, Component, useEffect, useRef, useState } from 'https://cdn.jsdelivr.net/npm/htm@3.1.1/preact/standalone.module.js';
+
 const BLUESKY_API = 'https://public.api.bsky.app/xrpc';
 // Bluesky silently leaves blocked replies out. Constellation indexes every public reply, so it can list them.
 const CONSTELLATION_API = 'https://constellation.microcosm.blue/xrpc';
@@ -220,10 +229,13 @@ const BACKLINKS_PER_PAGE = 100;
 const FEED_POSTS_PER_PAGE = 30;
 // Above this many replies Bluesky shortens the list, so a missing reply no longer means it is hidden.
 const MAX_REPLIES_FROM_BLUESKY = 200;
+const MAX_PARENTS_FROM_BLUESKY = 100;
+const THREAD_VIEW_DEPTH = 6;
 const PRELOAD_DISTANCE_PX = 1000;
+const HEADER_HEIGHT_PX = 52;
 const TOAST_DURATION_MS = 2000;
 
-const REPLY_SOURCES = ['app.bsky.feed.post:reply.parent.uri'];
+const REPLY_SOURCE = 'app.bsky.feed.post:reply.parent.uri';
 const QUOTE_SOURCES = ['app.bsky.feed.post:embed.record.uri', 'app.bsky.feed.post:embed.record.record.uri'];
 const SENSITIVE_LABELS = ['porn', 'sexual', 'nudity', 'graphic-media', 'gore'];
 const PROFILE_TABS = {
@@ -250,29 +262,81 @@ const ICON_PATHS = {
 const column = document.querySelector('main');
 const lightbox = document.querySelector('dialog');
 
-// ---------- HTML helpers ----------
+// ---------- Memory ----------
 
-// Escapes every value that isn't already html`...`, so post content can't inject markup.
-function html(strings, ...values) {
-  return { markup: String.raw({ raw: strings }, ...values.map(toMarkup)) };
+// Everything that was loaded stays here until the page is reloaded. Screens are drawn from it, as far as it goes.
+const postsByUri = new Map();
+const replyUrisByParent = new Map();
+const unavailableUris = new Set();
+// The replies Bluesky itself lists under a post, or null if it shortened the list.
+const listedReplyUrisByParent = new Map();
+const urisWithBlockedParent = new Set();
+// Replies loaded while scrolling go below the ones already on screen.
+const pageNumberByReplyUri = new Map();
+const didsByHandle = new Map();
+const profilesByActor = new Map();
+const feedItemsByKey = new Map();
+// Lists load page by page: idle -> loading -> idle ... -> done, or failed.
+const progressByKey = new Map();
+const requestsByKey = new Map();
+
+function addPosts(posts) {
+  for (const post of posts) {
+    postsByUri.set(post.uri, post);
+    didsByHandle.set(post.author.handle, post.author.did);
+    const parentUri = parentUriOf(post);
+    if (!parentUri) continue;
+    if (!replyUrisByParent.has(parentUri)) replyUrisByParent.set(parentUri, new Set());
+    replyUrisByParent.get(parentUri).add(post.uri);
+  }
+  loadInBackground(loadPosts(posts.flatMap(blockedQuoteUris)));
+  drawSoon();
 }
 
-function toMarkup(value) {
-  if (value == null || value === false) return '';
-  if (Array.isArray(value)) return value.map(toMarkup).join('');
-  if (typeof value === 'object') return value.markup;
-  return String(value).replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
+function addThreadView(thread) {
+  addPosts([...postsAbove(thread), ...postsBelow(thread, 0)]);
 }
 
-function toFragment(content) {
-  return document.createRange().createContextualFragment(toMarkup(content));
+function postsAbove(node) {
+  if (node.parent?.blocked) urisWithBlockedParent.add(node.post.uri);
+  if (!node.parent?.post) return [];
+  return [...postsAbove(node.parent), node.parent.post];
 }
 
-function icon(name, size) {
-  return html`<svg width="${size}" height="${size}" viewBox="0 0 24 24"><path d="${ICON_PATHS[name]}"/></svg>`;
+function postsBelow(node, level) {
+  const replies = (node.replies ?? []).filter(reply => reply.post);
+  if (level < THREAD_VIEW_DEPTH) {
+    const isListComplete = node.post.replyCount <= MAX_REPLIES_FROM_BLUESKY;
+    listedReplyUrisByParent.set(node.post.uri, isListComplete ? new Set(replies.map(reply => reply.post.uri)) : null);
+  }
+  return [node.post, ...replies.flatMap(reply => postsBelow(reply, level + 1))];
 }
 
-const SPINNER = html`<div class="spinner"></div>`;
+function parentUriOf(post) {
+  return post.record.reply?.parent.uri;
+}
+
+function repliesOf(post) {
+  const replies = [...replyUrisByParent.get(post.uri) ?? []].map(uri => postsByUri.get(uri));
+  const pageNumber = reply => pageNumberByReplyUri.get(reply.uri) ?? 0;
+  const isBySameAuthor = reply => reply.author.did === post.author.did;
+  return replies.sort((a, b) =>
+    pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
+}
+
+function isHiddenReply(post) {
+  return urisWithBlockedParent.has(post.uri) || listedReplyUrisByParent.get(parentUriOf(post))?.has(post.uri) === false;
+}
+
+function quoteOf(embed) {
+  if (embed?.$type === 'app.bsky.embed.record#view') return embed.record;
+  if (embed?.$type === 'app.bsky.embed.recordWithMedia#view') return embed.record.record;
+}
+
+function blockedQuoteUris(post) {
+  const quote = quoteOf(post.embed);
+  return quote?.$type === 'app.bsky.embed.record#viewBlocked' ? [quote.uri] : [];
+}
 
 // ---------- Loading ----------
 
@@ -285,7 +349,9 @@ class ApiError extends Error {
 
 async function fetchJson(baseUrl, method, parameters) {
   const query = new URLSearchParams(
-    Object.entries(parameters).flatMap(([name, value]) => [value].flat().map(item => [name, item])),
+    Object.entries(parameters)
+      .filter(([, value]) => value !== undefined)
+      .flatMap(([name, value]) => [value].flat().map(item => [name, item])),
   );
   const response = await fetch(`${baseUrl}/${method}?${query}`).catch(() => {
     throw new ApiError('Unreachable', `Couldn't reach ${new URL(baseUrl).hostname}. The connection may be down, or this browser or preview blocks it`);
@@ -296,149 +362,150 @@ async function fetchJson(baseUrl, method, parameters) {
   throw new ApiError(body.error, body.message ?? `The server answered with status ${response.status}`);
 }
 
-async function resolveDid(actor) {
-  if (actor.startsWith('did:')) return actor;
-  return (await fetchJson(BLUESKY_API, 'com.atproto.identity.resolveHandle', { handle: actor })).did;
+async function fetchBacklinks(subject, source, position) {
+  const { records, cursor } = await fetchJson(CONSTELLATION_API, 'blue.microcosm.links.getBacklinks', {
+    subject, source, limit: BACKLINKS_PER_PAGE, cursor: position,
+  });
+  return {
+    uris: records.map(({ did, collection, rkey }) => `at://${did}/${collection}/${rkey}`),
+    nextPosition: cursor ?? undefined,
+  };
 }
 
-async function fetchThread(uri, depth) {
-  return (await fetchJson(BLUESKY_API, 'app.bsky.feed.getPostThread', { uri, depth, parentHeight: 100 })).thread;
-}
-
-async function fetchPosts(uris) {
-  const chunks = [];
-  for (let start = 0; start < uris.length; start += MAX_POSTS_PER_REQUEST) {
-    chunks.push(uris.slice(start, start + MAX_POSTS_PER_REQUEST));
+// Remembers requests, so nothing loads twice. Failed ones are forgotten, so they can be retried.
+function loadOnce(key, load) {
+  if (!requestsByKey.has(key)) {
+    const request = load();
+    requestsByKey.set(key, request);
+    request.catch(() => requestsByKey.delete(key));
   }
-  const responses = await Promise.all(chunks.map(chunk => fetchJson(BLUESKY_API, 'app.bsky.feed.getPosts', { uris: chunk })));
-  return responses.flatMap(response => response.posts);
+  return requestsByKey.get(key);
 }
 
-async function* backlinkPages(subject, sources) {
-  for (const source of sources) {
-    let cursor;
-    do {
-      const page = await fetchJson(CONSTELLATION_API, 'blue.microcosm.links.getBacklinks', {
-        subject, source, limit: BACKLINKS_PER_PAGE, ...(cursor && { cursor }),
-      });
-      yield page.records.map(({ did, collection, rkey }) => `at://${did}/${collection}/${rkey}`);
-      cursor = page.cursor;
-    } while (cursor);
+function loadInBackground(request) {
+  request.catch(error => console.error('Could not load in the background', { error }));
+}
+
+function loadPosts(uris) {
+  const isNew = uri => !postsByUri.has(uri) && !requestsByKey.has(uri);
+  const newUris = [...new Set(uris)].filter(isNew);
+  for (let start = 0; start < newUris.length; start += MAX_POSTS_PER_REQUEST) {
+    const chunk = newUris.slice(start, start + MAX_POSTS_PER_REQUEST);
+    const request = loadPostChunk(chunk);
+    for (const uri of chunk) loadOnce(uri, () => request);
   }
+  return Promise.all(uris.map(uri => requestsByKey.get(uri)));
 }
 
-// Posts that Bluesky only returned as a "blocked" stub, fetched directly.
-const unblockedPostsByUri = new Map();
-
-async function loadBlockedPosts(uris) {
-  const missingUris = [...new Set(uris)].filter(uri => !unblockedPostsByUri.has(uri));
-  for (const post of await fetchPosts(missingUris)) unblockedPostsByUri.set(post.uri, post);
+async function loadPostChunk(uris) {
+  const { posts } = await fetchJson(BLUESKY_API, 'app.bsky.feed.getPosts', { uris });
+  addPosts(posts);
+  for (const uri of uris) if (!postsByUri.has(uri)) unavailableUris.add(uri);
 }
 
-function blockedQuoteUris(post) {
-  const quote = quoteOf(post.embed);
-  return quote?.$type === 'app.bsky.embed.record#viewBlocked' ? [quote.uri] : [];
+function loadThreadView(uri) {
+  return loadOnce(`thread ${uri}`, async () => {
+    const { thread } = await fetchJson(BLUESKY_API, 'app.bsky.feed.getPostThread', {
+      uri, depth: THREAD_VIEW_DEPTH, parentHeight: MAX_PARENTS_FROM_BLUESKY,
+    });
+    addThreadView(thread);
+    return thread.post;
+  });
 }
 
-function quoteOf(embed) {
-  if (embed?.$type === 'app.bsky.embed.record#view') return embed.record;
-  if (embed?.$type === 'app.bsky.embed.recordWithMedia#view') return embed.record.record;
-}
-
-function postsInThread(thread) {
-  if (!thread.post) return [];
-  return [thread.post, ...(thread.replies ?? []).flatMap(postsInThread)];
+async function loadThread(actor, postKey) {
+  const post = await loadThreadView(postUri(actor, postKey));
+  didsByHandle.set(actor, post.author.did);
+  await Promise.all([loadAncestors(post), loadNextPage(...replyList(post))]);
 }
 
 // Bluesky stops at the first blocked parent, so carry on from that post as if it had been opened directly.
-async function loadAncestors(thread) {
-  const parent = thread.parent;
-  if (!parent) return [];
-  if (parent.post) return [...await loadAncestors(parent), { kind: 'post', post: parent.post, isHidden: false }];
-  if (!parent.blocked) return [{ kind: 'unavailable' }];
-
-  try {
-    const blockedThread = await fetchThread(parent.uri, 0);
-    return [...await loadAncestors(blockedThread), { kind: 'post', post: blockedThread.post, isHidden: true }];
-  } catch (error) {
-    if (error.code !== 'NotFound') throw error;
-    return [{ kind: 'unavailable' }];
-  }
-}
-
-// Yields replies in batches. The first batch mixes Bluesky's replies with hidden ones so they sort together.
-async function* replyBatches(thread) {
-  const { post } = thread;
-  const isListComplete = post.replyCount <= MAX_REPLIES_FROM_BLUESKY;
-  let repliesFromBluesky = visibleReplies(thread).map(node => ({ node, isHidden: false }));
-  const knownUris = new Set(repliesFromBluesky.map(({ node }) => node.post.uri));
-  let unavailableCount = 0;
-
-  try {
-    for await (const uris of backlinkPages(post.uri, REPLY_SOURCES)) {
-      const missingUris = uris.filter(uri => !knownUris.has(uri));
-      const missingPosts = await fetchPosts(missingUris);
-      await loadBlockedPosts(missingPosts.flatMap(blockedQuoteUris));
-      unavailableCount += missingUris.length - missingPosts.length;
-
-      const missingReplies = missingPosts.map(missingPost => ({ node: { post: missingPost }, isHidden: isListComplete }));
-      yield sortReplies([...repliesFromBluesky, ...missingReplies], post.author.did).map(renderReply);
-      repliesFromBluesky = [];
+async function loadAncestors(post) {
+  for (let uri = parentUriOf(post); uri; uri = parentUriOf(postsByUri.get(uri))) {
+    if (postsByUri.has(uri)) continue;
+    try {
+      await loadThreadView(uri);
+    } catch (error) {
+      if (error.code !== 'NotFound') throw error;
+      unavailableUris.add(uri);
+      drawSoon();
+      return;
     }
+  }
+}
+
+function loadProfile(actor) {
+  return loadOnce(`profile ${actor}`, async () => {
+    profilesByActor.set(actor, await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor }));
+    drawSoon();
+  });
+}
+
+async function resolveDid(actor) {
+  if (actor.startsWith('did:')) return actor;
+  if (!didsByHandle.has(actor)) {
+    const { did } = await fetchJson(BLUESKY_API, 'com.atproto.identity.resolveHandle', { handle: actor });
+    didsByHandle.set(actor, did);
+  }
+  return didsByHandle.get(actor);
+}
+
+async function loadNextPage(listKey, loadPage) {
+  const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
+  if (progress.kind !== 'idle') return;
+
+  progressByKey.set(listKey, { kind: 'loading' });
+  try {
+    const cursor = await loadPage(progress.cursor);
+    progressByKey.set(listKey, cursor ? { kind: 'idle', cursor } : { kind: 'done' });
   } catch (error) {
-    console.error('Could not load hidden replies', { uri: post.uri, error });
-    yield repliesFromBluesky.map(renderReply);
-    yield [html`<p class="note">Couldn't load hidden replies (${error.message}). Some replies may be missing.</p>`];
+    console.error('Could not load page', { listKey, error });
+    progressByKey.set(listKey, { kind: 'failed', cursor: progress.cursor, message: error.message });
   }
-
-  if (unavailableCount > 0) {
-    yield [html`<p class="note">${pluralize(unavailableCount, 'reply', 'replies')} can't be shown: the account is suspended or deactivated, or the post was deleted.</p>`];
-  }
+  drawSoon();
 }
 
-async function* quoteBatches(uri) {
-  for await (const uris of backlinkPages(uri, QUOTE_SOURCES)) {
-    const posts = await fetchPosts(uris);
-    await loadBlockedPosts(posts.flatMap(blockedQuoteUris));
-    yield posts.map(post => html`<section>${renderPost(post)}</section>`);
-  }
+// Each list below is a key and a function that loads one page and returns where the next one starts, if any.
+
+function replyList(post) {
+  return [`replies ${post.uri}`, async (cursor = { pageNumber: 0 }) => {
+    const { uris, nextPosition } = await fetchBacklinks(post.uri, REPLY_SOURCE, cursor.position);
+    const newUris = uris.filter(uri => !postsByUri.has(uri));
+    for (const uri of newUris) pageNumberByReplyUri.set(uri, cursor.pageNumber);
+    await loadPosts(newUris);
+    return nextPosition && { position: nextPosition, pageNumber: cursor.pageNumber + 1 };
+  }];
 }
 
-async function* feedBatches(actor, filter) {
-  const shownUris = new Set();
-  let cursor;
-  do {
+function authorFeedList(actor, filter) {
+  const listKey = `feed ${actor} ${filter}`;
+  return [listKey, async cursor => {
     const page = await fetchJson(BLUESKY_API, 'app.bsky.feed.getAuthorFeed', {
-      actor, filter, limit: FEED_POSTS_PER_PAGE, includePins: filter === 'posts_and_author_threads', ...(cursor && { cursor }),
+      actor, filter, limit: FEED_POSTS_PER_PAGE, includePins: filter === 'posts_and_author_threads', cursor,
     });
-    const blockedParentUris = page.feed.map(item => item.reply?.parent).filter(parent => parent?.blocked).map(parent => parent.uri);
-    await loadBlockedPosts([...blockedParentUris, ...page.feed.flatMap(item => blockedQuoteUris(item.post))]);
-
-    const items = [];
-    for (const item of page.feed) {
-      if (shownUris.has(item.post.uri)) continue;
-      shownUris.add(item.post.uri);
-      if (item.reply && !item.reason) shownUris.add(item.reply.parent.uri);
-      items.push(renderFeedItem(item));
-    }
-    yield items;
-    cursor = page.cursor;
-  } while (cursor);
+    const parents = page.feed.map(item => item.reply?.parent).filter(Boolean);
+    for (const { post, reply } of page.feed) if (reply?.parent.blocked) urisWithBlockedParent.add(post.uri);
+    addPosts([...page.feed.map(item => item.post), ...parents.filter(parent => parent.author?.handle)]);
+    loadInBackground(loadPosts(parents.filter(parent => parent.blocked).map(parent => parent.uri)));
+    addFeedItems(listKey, page.feed);
+    return page.cursor;
+  }];
 }
 
-function visibleReplies(node) {
-  return (node.replies ?? []).filter(reply => reply.post);
+function quoteList(actor, postKey) {
+  const listKey = `quotes ${actor} ${postKey}`;
+  return [listKey, async (cursor = { sourceIndex: 0 }) => {
+    await resolveDid(actor);
+    const { uris, nextPosition } = await fetchBacklinks(postUri(actor, postKey), QUOTE_SOURCES[cursor.sourceIndex], cursor.position);
+    await loadPosts(uris);
+    addFeedItems(listKey, uris.filter(uri => postsByUri.has(uri)).map(uri => ({ post: postsByUri.get(uri) })));
+    if (nextPosition) return { sourceIndex: cursor.sourceIndex, position: nextPosition };
+    return cursor.sourceIndex + 1 < QUOTE_SOURCES.length ? { sourceIndex: cursor.sourceIndex + 1 } : undefined;
+  }];
 }
 
-function sortReplies(replies, threadAuthorDid) {
-  const isByThreadAuthor = ({ node }) => node.post.author.did === threadAuthorDid;
-  return [...replies].sort((a, b) =>
-    isByThreadAuthor(b) - isByThreadAuthor(a) || b.node.post.likeCount - a.node.post.likeCount);
-}
-
-function sortNestedReplies(node) {
-  const replies = visibleReplies(node).map(reply => ({ node: reply }));
-  return sortReplies(replies, node.post.author.did).map(reply => reply.node);
+function addFeedItems(listKey, items) {
+  feedItemsByKey.set(listKey, [...feedItemsByKey.get(listKey) ?? [], ...items]);
 }
 
 // ---------- Formatting ----------
@@ -466,6 +533,10 @@ function formatFullDate(date) {
   return `${time} · ${day}`;
 }
 
+function postUri(actor, postKey) {
+  return `at://${didsByHandle.get(actor) ?? actor}/app.bsky.feed.post/${postKey}`;
+}
+
 function actorPath(author) {
   return `/profile/${author.handle === 'handle.invalid' ? author.did : author.handle}`;
 }
@@ -490,83 +561,167 @@ function pathFromLink(link) {
   return handle ? `/profile/${handle}` : null;
 }
 
-// ---------- Rendering: posts ----------
+// ---------- Components: building blocks ----------
 
-function renderAvatar(author) {
-  const image = author.avatar?.replace('/img/avatar/', '/img/avatar_thumbnail/');
-  return html`<a class="avatar" href="${actorPath(author)}">${image && html`<img src="${image}" alt="" loading="lazy">`}</a>`;
+// Skips redrawing a component whose properties are all the same, which matters in threads with thousands of posts.
+function memo(component) {
+  return class extends Component {
+    shouldComponentUpdate(nextProps) {
+      return Object.keys(nextProps).some(name => nextProps[name] !== this.props[name]);
+    }
+
+    render(props) {
+      return component(props);
+    }
+  };
 }
 
-function renderVerifiedBadge(author) {
+function Icon({ name, size }) {
+  return html`<svg width=${size} height=${size} viewBox="0 0 24 24"><path d=${ICON_PATHS[name]} /></svg>`;
+}
+
+function Spinner() {
+  return html`<div class="spinner"></div>`;
+}
+
+function WhenNearScreen({ load, children }) {
+  const element = useRef();
+  // Runs after every draw, so a list that is still near the screen after one page loads the next.
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      if (entries.at(-1).isIntersecting) load();
+    }, { rootMargin: `${PRELOAD_DISTANCE_PX}px` });
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  });
+  return html`<div class="next-page" ref=${element}>${children}</div>`;
+}
+
+function NextPage({ list: [listKey, loadPage], failureTitle, children }) {
+  const progress = progressByKey.get(listKey) ?? { kind: 'idle' };
+  if (progress.kind === 'done') return children;
+  if (progress.kind === 'failed') {
+    const retry = () => {
+      progressByKey.set(listKey, { kind: 'idle', cursor: progress.cursor });
+      drawSoon();
+    };
+    return html`<div class="note">${failureTitle} (${progress.message}). <button class="link-button" onClick=${retry}>Try again</button></div>`;
+  }
+  return html`<${WhenNearScreen} load=${() => loadNextPage(listKey, loadPage)}><${Spinner} /><//>`;
+}
+
+function Header({ title, children }) {
+  const goBack = () => (history.state.isFirstScreen ? navigateTo('/') : history.back());
+  return html`<header class="header">
+    <button class="icon-button" onClick=${goBack} aria-label="Go back"><${Icon} name="back" size="22" /></button>
+    <h1>${title}</h1>
+    ${children}
+  </header>`;
+}
+
+function ScreenError({ screen }) {
+  const retry = () => {
+    screen.error = undefined;
+    loadScreen(screen);
+    drawSoon();
+  };
+  return html`<div class="placeholder">${screen.error.code === 'NotFound' ? 'Post not found' : screen.error.message}</div>
+    <p class="note"><button class="secondary-button" onClick=${retry}>Try again</button></p>`;
+}
+
+// ---------- Components: posts ----------
+
+function Avatar({ author }) {
+  const image = author.avatar?.replace('/img/avatar/', '/img/avatar_thumbnail/');
+  return html`<a class="avatar" href=${actorPath(author)}>${image && html`<img src=${image} alt="" loading="lazy" />`}</a>`;
+}
+
+function VerifiedBadge({ author }) {
   const { verifiedStatus, trustedVerifierStatus } = author.verification ?? {};
   if (verifiedStatus !== 'valid' && trustedVerifierStatus !== 'valid') return null;
-  return html`<span class="verified" title="Verified">${icon('verified', 14)}</span>`;
+  return html`<span class="verified" title="Verified"><${Icon} name="verified" size="14" /></span>`;
 }
 
-function renderHiddenChip(isHidden) {
-  return isHidden && html`<span class="chip" title="Bluesky leaves this post out here, usually because of a block">Hidden on Bluesky</span>`;
+function HiddenChip() {
+  return html`<span class="chip" title="Bluesky leaves this post out here, usually because of a block">Hidden on Bluesky</span>`;
 }
 
-function renderByline(post, isHidden) {
+function Byline({ post, isHidden, children }) {
   const { author } = post;
   return html`<div class="byline">
-    <a class="name" href="${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
-    <a class="handle" href="${actorPath(author)}">@${author.handle}</a>
-    <a class="time" href="${postPath(post)}" title="${formatFullDate(post.indexedAt)}">${formatAge(post.indexedAt)}</a>
-    ${renderHiddenChip(isHidden)}
+    ${children}
+    <a class="name" href=${actorPath(author)}>${author.displayName || author.handle}</a><${VerifiedBadge} author=${author} />
+    <a class="handle" href=${actorPath(author)}>@${author.handle}</a>
+    <a class="time" href=${postPath(post)} title=${formatFullDate(post.indexedAt)}>${formatAge(post.indexedAt)}</a>
+    ${isHidden && html`<${HiddenChip} />`}
   </div>`;
 }
 
-function renderActions(post, iconSize) {
-  const count = value => value > 0 && compactNumber.format(value);
+function Actions({ post, iconSize }) {
+  const count = value => (value > 0 ? compactNumber.format(value) : null);
   const blueskyUrl = `https://bsky.app${postPath(post)}`;
+  const copyLink = async () => {
+    await navigator.clipboard.writeText(blueskyUrl);
+    showToast('Copied to clipboard');
+  };
   return html`<div class="actions">
-    <span title="Replies">${icon('reply', iconSize)}${count(post.replyCount)}</span>
-    <span title="Reposts and quotes">${icon('repost', iconSize)}${count(post.repostCount + post.quoteCount)}</span>
-    <span title="Likes">${icon('like', iconSize)}${count(post.likeCount)}</span>
-    <button class="icon-button" data-action="copyLink" data-url="${blueskyUrl}" title="Copy link">${icon('share', iconSize)}</button>
-    <a class="icon-button" href="${blueskyUrl}" target="_blank" rel="noopener" title="Open in Bluesky">${icon('external', iconSize)}</a>
+    <span title="Replies"><${Icon} name="reply" size=${iconSize} />${count(post.replyCount)}</span>
+    <span title="Reposts and quotes"><${Icon} name="repost" size=${iconSize} />${count(post.repostCount + post.quoteCount)}</span>
+    <span title="Likes"><${Icon} name="like" size=${iconSize} />${count(post.likeCount)}</span>
+    <button class="icon-button" onClick=${copyLink} title="Copy link"><${Icon} name="share" size=${iconSize} /></button>
+    <a class="icon-button" href=${blueskyUrl} target="_blank" rel="noopener" title="Open in Bluesky"><${Icon} name="external" size=${iconSize} /></a>
   </div>`;
 }
 
-function renderPost(post, { lineAbove = false, lineBelow = false, isHidden = false } = {}) {
-  return html`<article class="post" data-path="${postPath(post)}">
+function PostContent({ post, unblockedQuote }) {
+  const { text, facets } = post.record;
+  return html`
+    ${text && html`<div class="post-text" dir="auto">${richText(text, facets)}</div>`}
+    ${post.embed && html`<${Embed} embed=${post.embed} labels=${post.labels} unblockedQuote=${unblockedQuote} />`}`;
+}
+
+function Post({ post, lineAbove = false, lineBelow = false }) {
+  return html`<${PostRow} post=${post} lineAbove=${lineAbove} lineBelow=${lineBelow}
+    isHidden=${isHiddenReply(post)} unblockedQuote=${unblockedQuoteOf(post)} />`;
+}
+
+const PostRow = memo(({ post, lineAbove, lineBelow, isHidden, unblockedQuote }) => html`
+  <article class="post" data-path=${postPath(post)} data-uri=${post.uri}>
     <div class="gutter">
-      <div class="${lineAbove ? 'line line-above' : 'line-space'}"></div>
-      ${renderAvatar(post.author)}
+      <div class=${lineAbove ? 'line line-above' : 'line-space'}></div>
+      <${Avatar} author=${post.author} />
       ${lineBelow && html`<div class="line line-below"></div>`}
     </div>
     <div class="post-body">
-      ${renderByline(post, isHidden)}
-      ${renderPostContent(post)}
-      ${renderActions(post, 18)}
+      <${Byline} post=${post} isHidden=${isHidden} />
+      <${PostContent} post=${post} unblockedQuote=${unblockedQuote} />
+      <${Actions} post=${post} iconSize="18" />
     </div>
-  </article>`;
+  </article>`);
+
+function unblockedQuoteOf(post) {
+  return postsByUri.get(blockedQuoteUris(post)[0]);
 }
 
-function renderPostContent(post) {
-  return html`${post.record.text && html`<div class="post-text" dir="auto">${renderRichText(post.record.text, post.record.facets)}</div>`}
-    ${post.embed && renderEmbed(post.embed, post.labels)}`;
-}
-
-function renderAnchorPost(post, hasAncestors) {
+function OpenedPost({ post, hasAncestors }) {
   const { author } = post;
-  return html`<article class="anchor">
-    <div class="anchor-author ${!hasAncestors && 'first'}">
-      ${renderAvatar(author)}
+  return html`<article class="anchor" data-uri=${post.uri}>
+    <div class="anchor-author ${hasAncestors ? '' : 'first'}">
+      <${Avatar} author=${author} />
       <div class="names">
-        <a class="name" href="${actorPath(author)}">${author.displayName || author.handle}${renderVerifiedBadge(author)}</a>
-        <a class="handle" href="${actorPath(author)}">@${author.handle}</a>
+        <a class="name" href=${actorPath(author)}>${author.displayName || author.handle}<${VerifiedBadge} author=${author} /></a>
+        <a class="handle" href=${actorPath(author)}>@${author.handle}</a>
       </div>
+      ${isHiddenReply(post) && html`<${HiddenChip} />`}
     </div>
-    ${renderPostContent(post)}
+    <${PostContent} post=${post} unblockedQuote=${unblockedQuoteOf(post)} />
     <div class="anchor-date">${formatFullDate(post.indexedAt)}</div>
-    ${renderStats(post)}
-    ${renderActions(post, 22)}
+    <${Stats} post=${post} />
+    <${Actions} post=${post} iconSize="22" />
   </article>`;
 }
 
-function renderStats(post) {
+function Stats({ post }) {
   const { repostCount, quoteCount, likeCount } = post;
   if (repostCount + quoteCount + likeCount === 0) return null;
   return html`<div class="stats">
@@ -576,63 +731,9 @@ function renderStats(post) {
   </div>`;
 }
 
-function renderAncestor(ancestor, index) {
-  if (ancestor.kind === 'unavailable') return html`<div class="placeholder">Deleted or unavailable post</div>`;
-  return renderPost(ancestor.post, { lineAbove: index > 0, lineBelow: true, isHidden: ancestor.isHidden });
-}
+// ---------- Components: text and embeds ----------
 
-function renderReply({ node, isHidden }) {
-  if (isTreeView) return html`<section class="tree">${renderReplyTree(node, isHidden)}</section>`;
-  return renderReplyChain(node, isHidden);
-}
-
-// Like Bluesky's default view: each reply is followed by its top reply, and so on down.
-function renderReplyChain(firstNode, isHidden) {
-  const chain = [firstNode];
-  for (let next = sortNestedReplies(firstNode)[0]; next; next = sortNestedReplies(next)[0]) chain.push(next);
-
-  const hasMoreBelow = chain.at(-1).post.replyCount > 0;
-  return html`<section class="chain">
-    ${chain.map((node, index) => renderPost(node.post, {
-      lineAbove: index > 0,
-      lineBelow: index < chain.length - 1 || hasMoreBelow,
-      isHidden: isHidden && index === 0,
-    }))}
-    ${renderMoreRepliesLink(chain.at(-1))}
-  </section>`;
-}
-
-function renderReplyTree(node, isHidden) {
-  const replies = sortNestedReplies(node);
-  return html`${renderPost(node.post, { isHidden })}
-    <div class="children">${replies.map(reply => renderReplyTree(reply, false))}${renderMoreRepliesLink(node)}</div>`;
-}
-
-// Blocked replies are still counted, so a difference in the count shows there is more to open.
-function renderMoreRepliesLink(node) {
-  const missingCount = node.post.replyCount - visibleReplies(node).length;
-  if (missingCount <= 0) return null;
-  return html`<a class="more-replies" href="${postPath(node.post)}">${icon('more', 18)} Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
-}
-
-function renderFeedItem({ post, reply, reason }) {
-  const isRepost = reason?.$type === 'app.bsky.feed.defs#reasonRepost';
-  const isPinned = reason?.$type === 'app.bsky.feed.defs#reasonPin';
-  const parent = !reason && reply?.parent;
-  const unblockedParent = parent && unblockedPostsByUri.get(parent.uri);
-  const parentPost = unblockedParent ?? (parent?.author?.handle && parent);
-  return html`<section>
-    ${isRepost && html`<a class="reason" href="${actorPath(reason.by)}">${icon('repost', 13)} Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
-    ${isPinned && html`<div class="reason">Pinned</div>`}
-    ${parentPost && renderPost(parentPost, { lineBelow: true, isHidden: Boolean(unblockedParent) })}
-    ${parent && !parentPost && html`<div class="placeholder">Deleted or unavailable post</div>`}
-    ${renderPost(post, { lineAbove: Boolean(parentPost) })}
-  </section>`;
-}
-
-// ---------- Rendering: text and embeds ----------
-
-function renderRichText(text, facets = []) {
+function richText(text, facets = []) {
   // Facet positions count UTF-8 bytes, not characters.
   const bytes = new TextEncoder().encode(text);
   const textBetween = (start, end) => new TextDecoder().decode(bytes.slice(start, end));
@@ -640,88 +741,111 @@ function renderRichText(text, facets = []) {
   let position = 0;
   for (const { index, features } of [...facets].sort((a, b) => a.index.byteStart - b.index.byteStart)) {
     if (index.byteStart < position) continue;
-    parts.push(textBetween(position, index.byteStart), renderFacet(features[0], textBetween(index.byteStart, index.byteEnd)));
+    parts.push(textBetween(position, index.byteStart), facetLink(features[0], textBetween(index.byteStart, index.byteEnd)));
     position = index.byteEnd;
   }
   return [...parts, textBetween(position)];
 }
 
-function renderFacet(feature, text) {
+function facetLink(feature, text) {
   switch (feature?.$type) {
     case 'app.bsky.richtext.facet#mention': return html`<a href="/profile/${feature.did}">${text}</a>`;
-    case 'app.bsky.richtext.facet#link': return renderLink(feature.uri, text);
-    case 'app.bsky.richtext.facet#tag': return renderLink(`https://bsky.app/hashtag/${encodeURIComponent(feature.tag)}`, text);
+    case 'app.bsky.richtext.facet#link': return textLink(feature.uri, text);
+    case 'app.bsky.richtext.facet#tag': return textLink(`https://bsky.app/hashtag/${encodeURIComponent(feature.tag)}`, text);
     default: return text;
   }
 }
 
-function renderLink(url, text) {
+function textLink(url, text) {
   const internalPath = /^https:\/\/bsky\.app\/profile\/[^/]+(\/post\/[^/]+)?\/?$/.test(url) && pathFromLink(url);
-  if (internalPath) return html`<a href="${internalPath}">${text}</a>`;
-  return html`<a href="${safeUrl(url)}" target="_blank" rel="noopener">${text}</a>`;
+  if (internalPath) return html`<a href=${internalPath}>${text}</a>`;
+  return html`<a href=${safeUrl(url)} target="_blank" rel="noopener">${text}</a>`;
 }
 
-function renderDescription(description) {
+function descriptionText(description) {
   const parts = description.split(/(https?:\/\/[^\s)]+|@(?:[\w-]+\.)+[a-z]+)/i);
   return parts.map((part, index) => {
     if (index % 2 === 0) return part;
-    return part.startsWith('@') ? html`<a href="/profile/${part.slice(1)}">${part}</a>` : renderLink(part, part);
+    return part.startsWith('@') ? html`<a href="/profile/${part.slice(1)}">${part}</a>` : textLink(part, part);
   });
 }
 
-function renderEmbed(embed, labels = []) {
-  switch (embed.$type) {
-    case 'app.bsky.embed.record#view': return renderQuote(embed.record);
-    case 'app.bsky.embed.recordWithMedia#view': return [renderEmbed(embed.media, labels), renderQuote(embed.record.record)];
-  }
-  const media = renderMedia(embed);
-  if (!labels.some(label => SENSITIVE_LABELS.includes(label.val))) return media;
-  return html`<details class="embed media-warning"><summary>Sensitive media, click to show</summary>${media}</details>`;
+function Embed({ embed, labels = [], unblockedQuote }) {
+  const quote = quoteOf(embed);
+  const media = embed.$type === 'app.bsky.embed.recordWithMedia#view' ? embed.media : !quote && embed;
+  return html`
+    ${media && html`<${Media} media=${media} labels=${labels} />`}
+    ${quote && html`<${Quote} quote=${quote} unblockedQuote=${unblockedQuote} />`}`;
 }
 
-function renderMedia(embed) {
-  switch (embed.$type) {
+function Media({ media, labels }) {
+  const content = mediaContent(media);
+  if (!labels.some(label => SENSITIVE_LABELS.includes(label.val))) return content;
+  return html`<details class="embed media-warning"><summary>Sensitive media, click to show</summary>${content}</details>`;
+}
+
+function mediaContent(media) {
+  switch (media.$type) {
     case 'app.bsky.embed.images#view':
-      return renderImages(embed.images.map(image => ({ ...image, thumbnail: image.thumb })));
-    case 'app.bsky.embed.gallery#view': return renderImages(embed.items);
-    case 'app.bsky.embed.video#view': return renderVideo(embed);
-    case 'app.bsky.embed.external#view': return renderLinkCard(embed.external);
+      return html`<${Images} images=${media.images.map(image => ({ ...image, thumbnail: image.thumb }))} />`;
+    case 'app.bsky.embed.gallery#view': return html`<${Images} images=${media.items} />`;
+    case 'app.bsky.embed.video#view': return html`<${Video} ...${media} />`;
+    case 'app.bsky.embed.external#view': return html`<${LinkCard} ...${media.external} />`;
     default: return html`<div class="embed placeholder">Unsupported attachment</div>`;
   }
 }
 
-function renderImages(images) {
-  return html`<div class="embed images ${images.length > 4 && 'gallery'}" data-count="${images.length}">
-    ${images.map(image => html`<button data-action="openImage" data-fullsize="${image.fullsize}" ${images.length === 1 && singleImageSize(image)}>
-      <img src="${image.thumbnail}" alt="${image.alt}" loading="lazy">
+function Images({ images }) {
+  return html`<div class="embed images ${images.length > 4 ? 'gallery' : ''}" data-count=${images.length}>
+    ${images.map((image, index) => html`<button onClick=${() => openLightbox(images, index)} style=${images.length === 1 ? singleImageStyle(image) : ''}>
+      <img src=${image.thumbnail} alt=${image.alt} loading="lazy" />
     </button>`)}
   </div>`;
 }
 
 // Tall images are narrowed until they are no taller than the column is wide, and cropped beyond 1:2.
-function singleImageSize({ aspectRatio }) {
+function singleImageStyle({ aspectRatio }) {
   const ratio = aspectRatio ? Math.max(aspectRatio.width / aspectRatio.height, 0.5) : 1;
-  return html`style="aspect-ratio: ${ratio}; width: ${Math.min(ratio, 1) * 100}%"`;
+  return `aspect-ratio: ${ratio}; width: ${Math.min(ratio, 1) * 100}%`;
 }
 
-function renderVideo({ playlist, thumbnail, aspectRatio, alt }) {
+function Video({ playlist, thumbnail, aspectRatio, alt }) {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const player = useRef();
+  useEffect(() => {
+    if (isPlaying) attachVideoStream(player.current, playlist);
+  }, [isPlaying]);
+
   const { width, height } = aspectRatio ?? { width: 16, height: 9 };
-  return html`<button class="embed video" data-action="playVideo" data-playlist="${playlist}" style="aspect-ratio: ${width} / ${height}" aria-label="Play video. ${alt}">
-    ${thumbnail && html`<img src="${thumbnail}" alt="" loading="lazy">`}
-    <span class="play">${icon('play', 28)}</span>
+  const style = `aspect-ratio: ${width} / ${height}`;
+  if (isPlaying) return html`<div class="embed video" style=${style}><video ref=${player} controls autoplay playsinline></video></div>`;
+  return html`<button class="embed video" style=${style} onClick=${() => setIsPlaying(true)} aria-label="Play video. ${alt}">
+    ${thumbnail && html`<img src=${thumbnail} alt="" loading="lazy" />`}
+    <span class="play"><${Icon} name="play" size="28" /></span>
   </button>`;
 }
 
-function renderLinkCard({ uri, title, description, thumb }) {
-  if (/^https:\/\/(media\.tenor\.com|static\.klipy\.com)\//.test(uri)) {
-    return renderImages([{ thumbnail: uri, fullsize: uri, alt: description, aspectRatio: gifAspectRatio(uri) }]);
+async function attachVideoStream(video, playlistUrl) {
+  if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = playlistUrl;
+    return;
   }
-  return html`<a class="embed card link-card" href="${safeUrl(uri)}" target="_blank" rel="noopener">
-    ${thumb && html`<img src="${thumb}" alt="" loading="lazy">`}
+  const { default: Hls } = await import(HLS_PLAYER_URL);
+  const player = new Hls();
+  player.loadSource(playlistUrl);
+  player.attachMedia(video);
+}
+
+function LinkCard({ uri, title, description, thumb }) {
+  if (/^https:\/\/(media\.tenor\.com|static\.klipy\.com)\//.test(uri)) {
+    return html`<${Images} images=${[{ thumbnail: uri, fullsize: uri, alt: description, aspectRatio: gifAspectRatio(uri) }]} />`;
+  }
+  return html`<a class="embed card link-card" href=${safeUrl(uri)} target="_blank" rel="noopener">
+    ${thumb && html`<img src=${thumb} alt="" loading="lazy" />`}
     <div>
       <b dir="auto">${title || uri}</b>
       ${description && html`<p dir="auto">${description}</p>`}
-      <small>${icon('globe', 12)} ${uri.match(/^https?:\/\/(?:www\.)?([^/?#]+)/i)?.[1]}</small>
+      <small><${Icon} name="globe" size="12" /> ${uri.match(/^https?:\/\/(?:www\.)?([^/?#]+)/i)?.[1]}</small>
     </div>
   </a>`;
 }
@@ -733,48 +857,32 @@ function gifAspectRatio(url) {
   return width && height ? { width, height } : undefined;
 }
 
-function renderQuote(quote) {
+function Quote({ quote, unblockedQuote }) {
   switch (quote.$type) {
     case 'app.bsky.embed.record#viewRecord':
-      return renderQuotedPost({ ...quote, record: quote.value, embed: quote.embeds?.[0] }, false);
-    case 'app.bsky.embed.record#viewBlocked': {
-      const post = unblockedPostsByUri.get(quote.uri);
-      return post ? renderQuotedPost(post, true) : renderQuotePlaceholder('Unavailable post');
-    }
-    case 'app.bsky.embed.record#viewNotFound': return renderQuotePlaceholder('Deleted post');
-    case 'app.bsky.embed.record#viewDetached': return renderQuotePlaceholder('Quote removed by its author');
-    default: return renderQuotedCollection(quote);
+      return html`<${QuotedPost} post=${{ ...quote, record: quote.value, embed: quote.embeds?.[0] }} isHidden=${false} />`;
+    case 'app.bsky.embed.record#viewBlocked':
+      if (unblockedQuote) return html`<${QuotedPost} post=${unblockedQuote} isHidden=${true} />`;
+      return html`<div class="embed placeholder">Unavailable post</div>`;
+    case 'app.bsky.embed.record#viewNotFound': return html`<div class="embed placeholder">Deleted post</div>`;
+    case 'app.bsky.embed.record#viewDetached': return html`<div class="embed placeholder">Quote removed by its author</div>`;
+    default: return html`<${QuotedCollection} quote=${quote} />`;
   }
 }
 
-function renderQuotePlaceholder(message) {
-  return html`<div class="embed placeholder">${message}</div>`;
-}
-
-function renderQuotedPost(post, isHidden) {
-  const media = post.embed?.$type === 'app.bsky.embed.recordWithMedia#view' ? post.embed.media : post.embed;
-  const isNestedQuote = media?.$type === 'app.bsky.embed.record#view';
-  return html`<div class="embed card quote" data-path="${postPath(post)}">
-    ${renderQuoteByline(post, isHidden)}
-    ${renderPostContent({ ...post, embed: isNestedQuote ? undefined : media })}
-  </div>`;
-}
-
-function renderQuoteByline(post, isHidden) {
-  const { author } = post;
-  return html`<div class="byline">
-    ${renderAvatar(author)}
-    <a class="name" href="${actorPath(author)}">${author.displayName || author.handle}</a>${renderVerifiedBadge(author)}
-    <a class="handle" href="${actorPath(author)}">@${author.handle}</a>
-    <span class="time">${formatAge(post.indexedAt)}</span>
-    ${renderHiddenChip(isHidden)}
+function QuotedPost({ post, isHidden }) {
+  // Like Bluesky, a quote inside a quote is left out.
+  const embed = post.embed?.$type === 'app.bsky.embed.recordWithMedia#view' ? post.embed.media : !quoteOf(post.embed) && post.embed;
+  return html`<div class="embed card quote" data-path=${postPath(post)}>
+    <${Byline} post=${post} isHidden=${isHidden}><${Avatar} author=${post.author} /><//>
+    <${PostContent} post=${{ ...post, embed }} />
   </div>`;
 }
 
 // Feeds, lists and starter packs have no page here, so they link to Bluesky.
-function renderQuotedCollection(quote) {
+function QuotedCollection({ quote }) {
   const creator = quote.creator ?? quote.author;
-  if (!creator) return renderQuotePlaceholder('Unsupported attachment');
+  if (!creator) return html`<div class="embed placeholder">Unsupported attachment</div>`;
   const [, , , collection, key] = quote.uri.split('/');
   const pathByCollection = {
     'app.bsky.feed.generator': `/profile/${creator.did}/feed/${key}`,
@@ -789,125 +897,214 @@ function renderQuotedCollection(quote) {
 
 // ---------- Screens ----------
 
-function renderHeader(title, action) {
-  return html`<header class="header">
-    <button class="icon-button" data-action="goBack" aria-label="Go back">${icon('back', 22)}</button>
-    <h1>${title}</h1>
-    ${action}
-  </header>`;
-}
-
-function showHome(view) {
-  view.append(toFragment(html`<div class="home">
-    <svg width="64" height="57" viewBox="0 0 64 57">${{ markup: document.querySelector('nav svg').innerHTML }}</svg>
+function Home() {
+  const input = useRef();
+  useEffect(() => input.current.focus(), []);
+  return html`<div class="home">
+    <svg width="64" height="57" viewBox="0 0 64 57"><path d=${document.querySelector('nav path').getAttribute('d')} /></svg>
     <h1>Open a Bluesky thread</h1>
     <p>See the whole conversation, including posts hidden because people blocked each other or you.</p>
     <form>
-      <input name="link" placeholder="https://bsky.app/profile/…/post/…" aria-label="Bluesky link" autocomplete="off" autofocus>
+      <input ref=${input} name="link" placeholder="https://bsky.app/profile/…/post/…" aria-label="Bluesky link" autocomplete="off" />
       <button class="primary-button">Open</button>
     </form>
-  </div>`));
-  view.querySelector('input').focus();
+  </div>`;
 }
 
-async function showThread(view, actor, postKey) {
-  const treeToggle = html`<button class="icon-button" data-action="toggleTreeView" title="${isTreeView ? 'Show as list' : 'Show as tree'}">${icon('options', 20)}</button>`;
-  view.append(toFragment([renderHeader('Post', treeToggle), SPINNER]));
+let isTreeView = false;
 
-  const did = await resolveDid(actor);
-  const thread = await fetchThread(`at://${did}/app.bsky.feed.post/${postKey}`, 6);
-  const ancestors = await loadAncestors(thread);
-  const ancestorPosts = ancestors.filter(ancestor => ancestor.kind === 'post').map(ancestor => ancestor.post);
-  await loadBlockedPosts([...postsInThread(thread), ...ancestorPosts].flatMap(blockedQuoteUris));
-
-  view.querySelector('.spinner').replaceWith(toFragment(html`
-    ${ancestors.map(renderAncestor)}
-    ${renderAnchorPost(thread.post, ancestors.length > 0)}
-    <div class="replies"></div>`));
-  if (ancestors.length > 0) view.querySelector('.anchor').scrollIntoView();
-  await appendBatches(view.querySelector('.replies'), replyBatches(thread));
+function Thread({ screen }) {
+  const toggleTreeView = () => {
+    isTreeView = !isTreeView;
+    drawSoon();
+  };
+  const post = postsByUri.get(postUri(screen.route.actor, screen.route.postKey));
+  return html`
+    <${Header} title="Post">
+      <button class="icon-button" onClick=${toggleTreeView} title=${isTreeView ? 'Show as list' : 'Show as tree'}><${Icon} name="options" size="20" /></button>
+    <//>
+    ${!post && !screen.error && html`<${Spinner} />`}
+    ${screen.error && html`<${ScreenError} screen=${screen} />`}
+    ${post && html`<${Ancestors} post=${post} />
+      <${OpenedPost} key=${post.uri} post=${post} hasAncestors=${Boolean(parentUriOf(post))} />
+      <${Replies} post=${post} />`}`;
 }
 
-function showUnsupportedPage(view) {
-  const blueskyUrl = `https://bsky.app${location.pathname}${location.search}`;
-  view.append(toFragment([renderHeader('Not available here'), html`<div class="placeholder">This viewer only shows posts, quotes and profiles.</div>
-    <p class="note"><a class="secondary-button" href="${blueskyUrl}">Open this page in Bluesky</a></p>`]));
+function Ancestors({ post }) {
+  const ancestors = [];
+  let uri = parentUriOf(post);
+  while (postsByUri.has(uri)) {
+    const ancestor = postsByUri.get(uri);
+    ancestors.unshift(ancestor);
+    uri = parentUriOf(ancestor);
+  }
+  return html`
+    ${uri && (unavailableUris.has(uri) ? html`<div class="placeholder">Deleted or unavailable post</div>` : html`<${Spinner} />`)}
+    ${ancestors.map((ancestor, index) => html`<${Post} key=${ancestor.uri} post=${ancestor} lineAbove=${index > 0 || uri} lineBelow=${true} />`)}`;
 }
 
-async function showQuotes(view, actor, postKey) {
-  view.append(toFragment([renderHeader('Quotes'), html`<div class="feed"></div>`]));
-  const did = await resolveDid(actor);
-  await appendBatches(view.querySelector('.feed'), quoteBatches(`at://${did}/app.bsky.feed.post/${postKey}`));
+function Replies({ post }) {
+  const Reply = isTreeView ? ReplyTree : ReplyChain;
+  return html`<div class="replies">
+    ${repliesOf(post).map(reply => html`<section key=${reply.uri} class=${isTreeView ? 'tree' : 'chain'}><${Reply} post=${reply} /></section>`)}
+    <${NextPage} list=${replyList(post)} failureTitle="Couldn't load hidden replies"><${MissingRepliesNote} post=${post} /><//>
+  </div>`;
 }
 
-async function showProfile(view, actor) {
-  view.append(toFragment([renderHeader('Profile'), SPINNER]));
-  const profile = await fetchJson(BLUESKY_API, 'app.bsky.actor.getProfile', { actor });
-  view.querySelector('.spinner').replaceWith(toFragment(renderProfile(profile)));
-  await showProfileTab(view, 'posts_and_author_threads');
+function MissingRepliesNote({ post }) {
+  const missingCount = post.replyCount - repliesOf(post).length;
+  if (missingCount <= 0) return null;
+  return html`<p class="note">${pluralize(missingCount, 'reply', 'replies')} couldn't be found. Usually the account was suspended or the post was deleted.</p>`;
 }
 
-function renderProfile(profile) {
+// Like Bluesky's default view: each reply is followed by its top reply, and so on down.
+function ReplyChain({ post }) {
+  const chain = [post];
+  for (let next = repliesOf(post)[0]; next; next = repliesOf(next)[0]) chain.push(next);
+
+  const lastPost = chain.at(-1);
+  return html`
+    ${chain.map((chainPost, index) => html`<${Post} key=${chainPost.uri} post=${chainPost}
+      lineAbove=${index > 0} lineBelow=${chainPost !== lastPost || lastPost.replyCount > 0} />`)}
+    <${MoreReplies} post=${lastPost} />`;
+}
+
+function ReplyTree({ post }) {
+  return html`<${Post} post=${post} />
+    <div class="children">
+      ${repliesOf(post).map(reply => html`<${ReplyTree} key=${reply.uri} post=${reply} />`)}
+      <${MoreReplies} post=${post} />
+    </div>`;
+}
+
+// Blocked replies are still counted, so a difference in the count shows there is more to open.
+function MoreReplies({ post }) {
+  const missingCount = post.replyCount - repliesOf(post).length;
+  if (missingCount <= 0) return null;
+  return html`<a class="more-replies" href=${postPath(post)}><${Icon} name="more" size="18" /> Read ${pluralize(missingCount, 'more reply', 'more replies')}</a>`;
+}
+
+function Quotes({ screen }) {
+  const { actor, postKey } = screen.route;
+  return html`<${Header} title="Quotes" /><${Feed} list=${quoteList(actor, postKey)} />`;
+}
+
+function Profile({ screen }) {
+  const { actor } = screen.route;
+  const profile = profilesByActor.get(actor);
+  const openTab = filter => {
+    screen.profileTab = filter;
+    drawSoon();
+  };
+  if (screen.error) return html`<${Header} title="Profile" /><${ScreenError} screen=${screen} />`;
+  return html`<${Header} title="Profile" />
+    ${profile ? html`<${ProfileDetails} profile=${profile} />` : html`<${Spinner} />`}
+    <div class="tabs" role="tablist">
+      ${Object.entries(PROFILE_TABS).map(([filter, name]) =>
+        html`<button role="tab" aria-selected=${String(filter === screen.profileTab)} onClick=${() => openTab(filter)}><span>${name}</span></button>`)}
+    </div>
+    <${Feed} key=${screen.profileTab} list=${authorFeedList(actor, screen.profileTab)} />`;
+}
+
+function ProfileDetails({ profile }) {
   const stat = (count, singular, plural) =>
     html`<span><b>${compactNumber.format(count ?? 0)}</b> ${count === 1 ? singular : plural}</span>`;
-  return html`<div class="banner">${profile.banner && html`<img src="${profile.banner}" alt="">`}</div>
-    <div class="profile" data-did="${profile.did}">
+  return html`<div class="banner">${profile.banner && html`<img src=${profile.banner} alt="" />`}</div>
+    <div class="profile">
       <div class="profile-top">
-        <div class="avatar">${profile.avatar && html`<img src="${profile.avatar}" alt="">`}</div>
+        <div class="avatar">${profile.avatar && html`<img src=${profile.avatar} alt="" />`}</div>
         <a class="secondary-button" href="https://bsky.app${actorPath(profile)}" target="_blank" rel="noopener">Open in Bluesky</a>
       </div>
-      <h2>${profile.displayName || profile.handle}${renderVerifiedBadge(profile)}</h2>
+      <h2>${profile.displayName || profile.handle}<${VerifiedBadge} author=${profile} /></h2>
       <div class="handle" style="padding: 0">@${profile.handle}</div>
       <div class="profile-stats">
         ${stat(profile.followersCount, 'follower', 'followers')}
         ${stat(profile.followsCount, 'following', 'following')}
         ${stat(profile.postsCount, 'post', 'posts')}
       </div>
-      ${profile.description && html`<div class="description" dir="auto">${renderDescription(profile.description)}</div>`}
-    </div>
-    <div class="tabs" role="tablist">
-      ${Object.entries(PROFILE_TABS).map(([filter, name]) =>
-        html`<button role="tab" data-action="openProfileTab" data-filter="${filter}"><span>${name}</span></button>`)}
-    </div>
-    <div class="feed"></div>`;
+      ${profile.description && html`<div class="description" dir="auto">${descriptionText(profile.description)}</div>`}
+    </div>`;
 }
 
-async function showProfileTab(view, filter) {
-  for (const tab of view.querySelectorAll('.tabs button')) {
-    tab.setAttribute('aria-selected', tab.dataset.filter === filter);
-  }
-  // A new element, so a tab that is still loading keeps writing to the old, detached one.
-  const feed = document.createElement('div');
-  feed.className = 'feed';
-  view.querySelector('.feed').replaceWith(feed);
-  await appendBatches(feed, feedBatches(view.querySelector('.profile').dataset.did, filter));
+function Feed({ list }) {
+  const items = withoutRepeats(feedItemsByKey.get(list[0]) ?? []);
+  return html`<div class="feed">
+    ${items.map(item => html`<section key=${item.post.uri}><${FeedItem} item=${item} /></section>`)}
+    <${NextPage} list=${list} failureTitle="Couldn't load more posts">${items.length === 0 && html`<p class="note">Nothing here yet.</p>`}<//>
+  </div>`;
 }
 
-async function appendBatches(container, batches) {
-  container.append(toFragment(SPINNER));
-  const spinner = container.lastElementChild;
-  for await (const batch of batches) {
-    spinner.before(toFragment(batch));
-    await scrolledNear(spinner);
-  }
-  spinner.remove();
-  if (!container.hasChildNodes() && container.matches('.feed')) {
-    container.append(toFragment(html`<p class="note">Nothing here yet.</p>`));
-  }
-}
-
-function scrolledNear(element) {
-  return new Promise(resolve => {
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.at(-1).isIntersecting) return;
-      observer.disconnect();
-      resolve();
-    }, { rootMargin: `${PRELOAD_DISTANCE_PX}px` });
-    observer.observe(element);
+// A post already shown above its reply isn't repeated further down.
+function withoutRepeats(items) {
+  const shownUris = new Set();
+  return items.filter(({ post, reply, reason }) => {
+    if (shownUris.has(post.uri)) return false;
+    shownUris.add(post.uri);
+    if (reply && !reason) shownUris.add(reply.parent.uri);
+    return true;
   });
 }
 
+function FeedItem({ item: { post, reply, reason } }) {
+  const isRepost = reason?.$type === 'app.bsky.feed.defs#reasonRepost';
+  const isPinned = reason?.$type === 'app.bsky.feed.defs#reasonPin';
+  const parentUri = !reason && reply?.parent.uri;
+  const parent = postsByUri.get(parentUri);
+  return html`
+    ${isRepost && html`<a class="reason" href=${actorPath(reason.by)}><${Icon} name="repost" size="13" /> Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
+    ${isPinned && html`<div class="reason">Pinned</div>`}
+    ${parent && html`<${Post} key=${parentUri} post=${parent} lineBelow=${true} />`}
+    ${parentUri && !parent && html`<div class="placeholder">Deleted or unavailable post</div>`}
+    <${Post} key=${post.uri} post=${post} lineAbove=${Boolean(parent)} />`;
+}
+
+function Unsupported() {
+  return html`<${Header} title="Not available here" />
+    <div class="placeholder">This viewer only shows posts, quotes and profiles.</div>
+    <p class="note"><a class="secondary-button" href="https://bsky.app${location.pathname}${location.search}">Open this page in Bluesky</a></p>`;
+}
+
+// ---------- Drawing ----------
+
+const SCREENS = { home: Home, thread: Thread, quotes: Quotes, profile: Profile, unsupported: Unsupported };
+
+function draw() {
+  render(html`<${SCREENS[currentScreen.route.kind]} key=${currentScreen.key} screen=${currentScreen} />`, column);
+  if (currentScreen.isPlaced) return;
+
+  const openedPost = column.querySelector('.anchor');
+  if (!openedPost) return;
+  openedPost.scrollIntoView();
+  currentScreen.isPlaced = true;
+}
+
+let isDrawScheduled = false;
+
+function drawSoon() {
+  if (isDrawScheduled) return;
+  isDrawScheduled = true;
+  requestAnimationFrame(() => {
+    isDrawScheduled = false;
+    drawInPlace();
+  });
+}
+
+// Posts can arrive above the one being read, so scroll along with it instead of letting it jump.
+function drawInPlace() {
+  const { left, width } = column.getBoundingClientRect();
+  const topElements = document.elementsFromPoint(left + width / 2, HEADER_HEIGHT_PX + 1);
+  const topPost = topElements.map(element => element.closest('[data-uri]')).find(Boolean);
+  const topBefore = topPost?.getBoundingClientRect().top;
+  draw();
+  if (!topPost?.isConnected) return;
+  const movedBy = topPost.getBoundingClientRect().top - topBefore;
+  if (movedBy !== 0) window.scrollBy(0, movedBy);
+}
+
 // ---------- Navigation ----------
+
+const screensByKey = new Map();
+let currentScreen;
 
 function navigateTo(path) {
   if (path === location.pathname) return;
@@ -915,119 +1112,72 @@ function navigateTo(path) {
   openCurrentScreen();
 }
 
-// Screens stay in memory, so going back is instant and keeps the scroll position.
-const visitedScreens = new Map();
-let currentScreenKey;
-let isTreeView = false;
-
 function openCurrentScreen() {
-  if (currentScreenKey) {
-    visitedScreens.set(currentScreenKey, { view: column.firstElementChild, scrollY: window.scrollY });
-  }
+  if (currentScreen) currentScreen.scrollY = window.scrollY;
   if (!history.state) {
-    history.replaceState({ screenKey: `${Date.now()}-${Math.random()}`, isFirstScreen: !currentScreenKey }, '');
+    history.replaceState({ screenKey: `${Date.now()}-${Math.random()}`, isFirstScreen: !currentScreen }, '');
   }
-  currentScreenKey = history.state.screenKey;
 
-  const visitedScreen = visitedScreens.get(currentScreenKey);
-  if (!visitedScreen) return loadCurrentScreen();
-  column.replaceChildren(visitedScreen.view);
-  window.scrollTo(0, visitedScreen.scrollY);
-}
+  const { screenKey } = history.state;
+  const visitedScreen = screensByKey.get(screenKey);
+  currentScreen = visitedScreen ?? {
+    key: screenKey, route: parseRoute(location.pathname), scrollY: 0, isPlaced: false, profileTab: 'posts_and_author_threads',
+  };
+  screensByKey.set(screenKey, currentScreen);
 
-async function loadCurrentScreen() {
-  const view = document.createElement('div');
-  column.replaceChildren(view);
+  if (!visitedScreen) loadScreen(currentScreen);
   window.scrollTo(0, 0);
-  await showErrorsIn(view, () => showScreen(view));
+  draw();
+  if (visitedScreen) window.scrollTo(0, visitedScreen.scrollY);
 }
 
 // Paths match bsky.app, so swapping the domain in a link opens the same page here.
-function showScreen(view) {
-  const [section, actor, page, postKey, subpage] = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-  if (!section) return showHome(view);
-  if (section !== 'profile' || !actor) return showUnsupportedPage(view);
-  if (!page) return showProfile(view, actor);
-  if (page !== 'post' || !postKey) return showUnsupportedPage(view);
-  if (!subpage) return showThread(view, actor, postKey);
-  if (subpage === 'quotes') return showQuotes(view, actor, postKey);
-  return showUnsupportedPage(view);
+function parseRoute(path) {
+  const [section, actor, page, postKey, subpage] = path.replaceAll(/%3A/gi, ':').split('/').filter(Boolean);
+  if (!section) return { kind: 'home' };
+  if (section !== 'profile' || !actor) return { kind: 'unsupported' };
+  if (!page) return { kind: 'profile', actor };
+  if (page !== 'post' || !postKey) return { kind: 'unsupported' };
+  if (!subpage) return { kind: 'thread', actor, postKey };
+  return subpage === 'quotes' ? { kind: 'quotes', actor, postKey } : { kind: 'unsupported' };
 }
 
-async function showErrorsIn(view, load) {
+async function loadScreen(screen) {
+  const { kind, actor, postKey } = screen.route;
   try {
-    await load();
+    if (kind === 'thread') await loadThread(actor, postKey);
+    if (kind === 'profile') await loadProfile(actor);
   } catch (error) {
-    console.error('Could not load screen', { path: location.pathname, error });
-    for (const spinner of view.querySelectorAll('.spinner')) spinner.remove();
-    view.append(toFragment(html`<div class="placeholder">${error.code === 'NotFound' ? 'Post not found' : error.message}</div>
-      <p class="note"><button class="secondary-button" data-action="reload">Try again</button></p>`));
+    console.error('Could not load screen', { route: screen.route, error });
+    screen.error = error;
+    drawSoon();
   }
 }
 
 // ---------- Interaction ----------
 
-const ACTIONS = {
-  goBack() {
-    if (history.state.isFirstScreen) navigateTo('/');
-    else history.back();
-  },
-  reload: loadCurrentScreen,
-  toggleTreeView() {
-    isTreeView = !isTreeView;
-    loadCurrentScreen();
-  },
-  openProfileTab(button) {
-    const view = column.firstElementChild;
-    showErrorsIn(view, () => showProfileTab(view, button.dataset.filter));
-  },
-  async copyLink(button) {
-    await navigator.clipboard.writeText(button.dataset.url);
-    showToast('Copied to clipboard');
-  },
-  openImage(button) {
-    showInLightbox(button);
-    lightbox.showModal();
-  },
-  async playVideo(button) {
-    const container = document.createElement('div');
-    container.className = button.className;
-    container.style.cssText = button.style.cssText;
-    const video = Object.assign(document.createElement('video'), { controls: true, autoplay: true, playsInline: true });
-    container.append(video);
-    button.replaceWith(container);
-    await attachVideoStream(video, button.dataset.playlist);
-  },
-};
+let lightboxImages = [];
+let lightboxIndex = 0;
 
-async function attachVideoStream(video, playlistUrl) {
-  if (video.canPlayType('application/vnd.apple.mpegurl')) {
-    video.src = playlistUrl;
-    return;
-  }
-  const { default: Hls } = await import(HLS_PLAYER_URL);
-  const player = new Hls();
-  player.loadSource(playlistUrl);
-  player.attachMedia(video);
+function openLightbox(images, index) {
+  lightboxImages = images;
+  showInLightbox(index);
+  lightbox.showModal();
 }
 
-let lightboxButton;
-
-function showInLightbox(button) {
-  lightboxButton = button;
-  lightbox.querySelector('img').src = button.dataset.fullsize;
-  lightbox.querySelector('p').textContent = button.querySelector('img').alt;
+function showInLightbox(index) {
+  lightboxIndex = index;
+  lightbox.querySelector('img').src = lightboxImages[index].fullsize;
+  lightbox.querySelector('p').textContent = lightboxImages[index].alt;
 }
 
 function showToast(message) {
-  document.body.append(toFragment(html`<div class="toast">${message}</div>`));
-  const toast = document.body.lastElementChild;
+  const toast = Object.assign(document.createElement('div'), { className: 'toast', textContent: message });
+  document.body.append(toast);
   setTimeout(() => toast.remove(), TOAST_DURATION_MS);
 }
 
 document.addEventListener('click', event => {
-  const actionButton = event.target.closest('[data-action]');
-  if (actionButton) return ACTIONS[actionButton.dataset.action](actionButton);
   const internalLink = event.target.closest('a[href^="/"]');
   const opensNewTab = event.metaKey || event.ctrlKey || event.shiftKey;
   if (internalLink && !opensNewTab) {
@@ -1044,15 +1194,18 @@ document.addEventListener('submit', event => {
   const form = event.target;
   form.querySelector('.form-error')?.remove();
   const path = pathFromLink(form.elements.link.value.trim());
-  if (!path) return form.append(toFragment(html`<p class="form-error">That doesn't look like a Bluesky link or handle.</p>`));
+  if (!path) {
+    const message = 'That doesn\'t look like a Bluesky link or handle.';
+    return form.append(Object.assign(document.createElement('p'), { className: 'form-error', textContent: message }));
+  }
   form.reset();
   navigateTo(path);
 });
 
 lightbox.addEventListener('click', () => lightbox.close());
 lightbox.addEventListener('keydown', event => {
-  const sibling = { ArrowRight: 'nextElementSibling', ArrowLeft: 'previousElementSibling' }[event.key];
-  if (sibling && lightboxButton[sibling]) showInLightbox(lightboxButton[sibling]);
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  if (step && lightboxImages[lightboxIndex + step]) showInLightbox(lightboxIndex + step);
 });
 
 history.scrollRestoration = 'manual';
