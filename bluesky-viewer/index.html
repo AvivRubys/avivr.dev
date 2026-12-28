@@ -548,9 +548,8 @@ function authorFeedList(actor, filter) {
       actor, filter, limit: FEED_POSTS_PER_PAGE, includePins: filter === 'posts_and_author_threads', cursor,
     });
     const parents = page.feed.map(item => item.reply?.parent).filter(Boolean);
-    for (const { post, reply } of page.feed) if (reply?.parent.blocked) urisWithBlockedParent.add(post.uri);
     addPosts([...page.feed.map(item => item.post), ...parents.filter(parent => parent.author?.handle)]);
-    loadInBackground(loadPosts(parents.filter(parent => parent.blocked).map(parent => parent.uri)));
+    await loadPosts(parents.filter(parent => parent.blocked).map(parent => parent.uri));
     addFeedItems(listKey, page.feed);
     return page.cursor;
   }];
@@ -716,8 +715,7 @@ function PostContent({ post }) {
 }
 
 // Redraws only when something it shows has changed, which matters in threads with thousands of posts.
-function Post({ post, lineAbove, lineBelow }) {
-  const isHidden = isHiddenReply(post);
+function Post({ post, isHidden = isHiddenReply(post), lineAbove, lineBelow }) {
   const unblockedQuote = postsByUri.get(blockedQuoteUris(post)[0]);
   return useMemo(() => html`<article class="post" data-path=${postPath(post)} data-uri=${post.uri}>
     <div class="gutter">
@@ -1085,9 +1083,9 @@ function FeedItem({ item: { post, reply, reason } }) {
   return html`
     ${isRepost && html`<a class="reason" href=${actorPath(reason.by)}><${Icon} name="repost" size="13" /> Reposted by ${reason.by.displayName || reason.by.handle}</a>`}
     ${isPinned && html`<div class="reason">Pinned</div>`}
-    ${parent && html`<${Post} key=${parentUri} post=${parent} lineBelow=${true} />`}
+    ${parent && html`<${Post} key=${parentUri} post=${parent} isHidden=${Boolean(reply.parent.blocked)} lineBelow=${true} />`}
     ${parentUri && !parent && html`<div class="placeholder">Deleted or unavailable post</div>`}
-    <${Post} key=${post.uri} post=${post} lineAbove=${Boolean(parent)} />`;
+    <${Post} key=${post.uri} post=${post} isHidden=${false} lineAbove=${Boolean(parent)} />`;
 }
 
 function Unsupported() {
