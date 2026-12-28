@@ -318,10 +318,11 @@ function rootUriOf(post) {
   return post.record.reply?.root.uri ?? post.uri;
 }
 
-function repliesOf(post) {
-  const replies = [...replyUrisByParent.get(post.uri) ?? []].map(uri => postsByUri.get(uri));
+// Needs only the post's address, so it also works for deleted posts.
+function repliesOf({ uri: parentUri }) {
+  const replies = [...replyUrisByParent.get(parentUri) ?? []].map(uri => postsByUri.get(uri));
   const pageNumber = reply => pageNumberByReplyUri.get(reply.uri) ?? 0;
-  const isBySameAuthor = reply => reply.author.did === post.author.did;
+  const isBySameAuthor = reply => parentUri.startsWith(`at://${reply.author.did}/`);
   return replies.sort((a, b) =>
     pageNumber(a) - pageNumber(b) || isBySameAuthor(b) - isBySameAuthor(a) || b.likeCount - a.likeCount);
 }
@@ -496,6 +497,15 @@ async function loadAncestors(post) {
   }
 }
 
+// Bluesky has nothing on a deleted post, but its replies still exist, and they name the thread's first post.
+async function loadRepliesToDeletedPost(actor, postKey) {
+  await resolveDid(actor);
+  const uri = postUri(actor, postKey);
+  const { uris } = await fetchBacklinks(uri, REPLY_SOURCE);
+  await loadPosts(uris);
+  await loadPosts(repliesOf({ uri }).slice(0, 1).map(rootUriOf));
+}
+
 async function resolveDid(actor) {
   if (actor.startsWith('did:')) return actor;
   if (!didsByHandle.has(actor)) {
@@ -531,7 +541,11 @@ function openedThread(actor, postKey) {
     const isWhole = knownPost && wholeThreadUris.has(rootUriOf(knownPost));
     const threadView = isWhole ? undefined : loadThreadView(uri);
     // Without its replies, the post arrives several times sooner, and everything else can start loading.
-    const post = knownPost ?? await loadThreadView(uri, 0);
+    const post = knownPost ?? await loadThreadView(uri, 0).catch(error => {
+      if (error.cause !== 'NotFound') throw error;
+    });
+    if (!post) return loadRepliesToDeletedPost(actor, postKey);
+
     didsByHandle.set(actor, post.author.did);
     // A link has the author's handle, but the rest of the code asks by DID. This makes both the same request.
     if (threadView) loadOnce(threadViewKey(post.uri, THREAD_VIEW_DEPTH), () => threadView);
@@ -983,9 +997,12 @@ let isTreeView = false;
 
 function Thread({ screen }) {
   const { actor, postKey } = screen.route;
-  const post = postsByUri.get(postUri(actor, postKey));
+  const uri = postUri(actor, postKey);
+  const post = postsByUri.get(uri);
+  const repliesToMissingPost = post ? [] : repliesOf({ uri });
   const isIncomplete = !post || ancestorsOf(post).missingUri;
-  const firstPost = post && isIncomplete && postsByUri.get(rootUriOf(post));
+  const knownPost = post ?? repliesToMissingPost[0];
+  const firstPost = isIncomplete && knownPost && postsByUri.get(rootUriOf(knownPost));
   const toggleTreeView = () => {
     isTreeView = !isTreeView;
     if (post) checkForHiddenReplies(postsShownWith(post));
@@ -998,6 +1015,7 @@ function Thread({ screen }) {
     ${firstPost && html`<${Post} key=${firstPost.uri} post=${firstPost} />`}
     ${isIncomplete && html`<${NextPage} list=${openedThread(actor, postKey)} loadingCount=${1} failureTitle="Couldn't load this post">
       <div class="placeholder">Deleted or unavailable post</div>
+      ${repliesToMissingPost.length > 0 && html`<div class="replies"><${ReplySections} replies=${repliesToMissingPost} /></div>`}
     <//>`}
     ${post && html`<${Ancestors} post=${post} />
       <${OpenedPost} key=${post.uri} post=${post} hasAncestors=${Boolean(parentUriOf(post))} />
@@ -1010,10 +1028,15 @@ function Ancestors({ post }) {
     html`<${Post} key=${ancestor.uri} post=${ancestor} lineAbove=${index > 0 || Boolean(missingUri)} lineBelow=${true} />`);
 }
 
+function ReplySections({ replies }) {
+  const Reply = isTreeView ? ReplyTree : ReplyChain;
+  return replies.map(reply => html`<section key=${reply.uri} class=${isTreeView ? 'tree' : ''}><${Reply} post=${reply} /></section>`);
+}
+
 function Replies({ post }) {
   const Reply = isTreeView ? ReplyTree : ReplyChain;
   return html`<div class="replies">
-    ${repliesOf(post).map(reply => html`<section key=${reply.uri} class=${isTreeView ? 'tree' : ''}><${Reply} post=${reply} /></section>`)}
+    <${ReplySections} replies=${repliesOf(post)} />
     ${repliesToDeletedPosts(post).map(reply => html`<section key=${reply.uri} class=${isTreeView ? 'tree' : ''}>
       <div class="placeholder">Deleted or unavailable post</div>
       <${Reply} post=${reply} />
