@@ -605,13 +605,15 @@ function formatAge(date) {
   const days = Math.floor(minutes / (60 * 24));
   if (days < 30) return `${days}d`;
   if (days < 365) return `${Math.floor(days / 30)}mo`;
-  return new Date(date).toLocaleDateString('en', { dateStyle: 'medium' });
+  return mediumDate.format(new Date(date));
 }
 
+// Building a formatter is slow, so they are shared.
+const shortTime = new Intl.DateTimeFormat('en', { timeStyle: 'short' });
+const mediumDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
+
 function formatFullDate(date) {
-  const time = new Date(date).toLocaleTimeString('en', { timeStyle: 'short' });
-  const day = new Date(date).toLocaleDateString('en', { dateStyle: 'medium' });
-  return `${time} · ${day}`;
+  return `${shortTime.format(new Date(date))} · ${mediumDate.format(new Date(date))}`;
 }
 
 function postUri(actor, postKey) {
