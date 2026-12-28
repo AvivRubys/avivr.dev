@@ -108,6 +108,8 @@ body:has(.home) nav { display: none; }
   flex: none; margin-left: 6px; padding: 0 6px; border-radius: 99px;
   background: var(--surface-strong); color: var(--text-muted); font-size: 11.3px; font-weight: 500; line-height: 17px;
 }
+/* On phones, the names need the room more. */
+@media (max-width: 500px) { .chip span { display: none; } }
 .post-text { white-space: pre-wrap; }
 .post-text a, .link-button { color: var(--link); }
 .post:hover, .reason:has(+ .post:hover) { background: var(--surface); }
@@ -684,7 +686,7 @@ function VerifiedBadge({ author }) {
 }
 
 function HiddenChip() {
-  return html`<span class="chip" title="Bluesky leaves this post out here, usually because of a block">Hidden on Bluesky</span>`;
+  return html`<span class="chip" title="Bluesky leaves this post out here, usually because of a block">Hidden<span> on Bluesky</span></span>`;
 }
 
 function Byline({ post, isHidden, children }) {
