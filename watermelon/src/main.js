@@ -1,0 +1,310 @@
+import { FRUITS, WATERMELON_NUMBER, fruitByNumber } from './fruits.js';
+import { STEP_MS, WORLD_WIDTH, clampToBox, createGame } from './game.js';
+import { PERSONAL } from './personal.js';
+import { createRenderer, drawFruitIcon } from './renderer.js';
+import { createSound } from './sound.js';
+import { loadSaved, save } from './storage.js';
+
+const HEARTBEAT_EVERY_MS = { near: 1500, over: 520 };
+const GAME_OVER_SCREEN_DELAY_MS = 1300;
+const NEW_BEST_MELODY_SECONDS = 1.1;
+const KEYBOARD_STEP = 8;
+const LONGEST_FRAME_MS = 100;
+
+const byId = (id) => document.getElementById(id);
+const startScreen = byId('start-screen');
+const menuScreen = byId('menu-screen');
+const soundsScreen = byId('sounds-screen');
+const overScreen = byId('over-screen');
+
+const renderer = createRenderer(byId('box'));
+const sound = createSound();
+let saved = loadSaved();
+let game = createGame();
+let aimX = WORLD_WIDTH / 2;
+let aimedAtId = null;
+let unspentMs = 0;
+let lastFrameAt = performance.now();
+let lastHeartbeatAt = 0;
+
+await document.fonts.load('800 40px "Atkinson Hyperlegible Next"');
+applySettings();
+showPersonalTouch();
+listenToPlayer();
+listenToScreens();
+registerServiceWorker();
+renderer.resize();
+startScreen.showModal();
+drawFruitIcon(byId('hero-fruit'), WATERMELON_NUMBER);
+showScoreAndNext();
+requestAnimationFrame(onFrame);
+
+// --- Game loop
+
+function onFrame(now) {
+  const elapsedMs = Math.min(now - lastFrameAt, LONGEST_FRAME_MS);
+  lastFrameAt = now;
+
+  const isPaused = document.querySelector('dialog[open]') !== null;
+  if (!isPaused) advance(elapsedMs, now);
+
+  const landing = game.findLanding(aimX);
+  renderer.draw(game, {
+    landing,
+    isMatch: isMatch(landing),
+    dangerLevel: game.danger().level,
+    background: saved.background,
+  });
+  requestAnimationFrame(onFrame);
+}
+
+function advance(elapsedMs, now) {
+  unspentMs += elapsedMs;
+  while (unspentMs >= STEP_MS) {
+    unspentMs -= STEP_MS;
+    game.step().forEach(reactTo);
+  }
+  beatHeartWhenInDanger(now);
+}
+
+function reactTo(event) {
+  switch (event.type) {
+    case 'ready':
+      sound.fruitReady(event.number);
+      if (isMatch(game.findLanding(aimX))) announceMatch(aimX);
+      return;
+    case 'land':
+      return sound.land(event.number, event.x, event.speed);
+    case 'merge':
+      return celebrateMerge(event);
+    case 'vanish':
+      renderer.addPop(WATERMELON_NUMBER, event.x, event.y);
+      return celebrateWatermelon();
+    case 'over':
+      return endGame();
+  }
+}
+
+function celebrateMerge({ number, x, y }) {
+  showScoreAndNext();
+  renderer.addPop(number, x, y);
+  if (number === WATERMELON_NUMBER) return celebrateWatermelon();
+
+  sound.merge(number, x);
+  vibrate(25 + number * 8);
+}
+
+function celebrateWatermelon() {
+  showScoreAndNext();
+  sound.watermelon();
+  vibrate([120, 60, 120, 60, 300]);
+}
+
+function beatHeartWhenInDanger(now) {
+  const { level, x } = game.danger();
+  if (game.isOver || level === 'safe' || now - lastHeartbeatAt < HEARTBEAT_EVERY_MS[level]) return;
+
+  lastHeartbeatAt = now;
+  sound.heartbeat(x, level === 'over');
+  if (level === 'over') vibrate([40, 80, 40]);
+}
+
+function endGame() {
+  const isNewBest = game.score > saved.bestScore;
+  if (isNewBest) updateSaved({ bestScore: game.score });
+
+  sound[isNewBest ? 'newBest' : 'gameOver']();
+  if (isNewBest) sound.playVoice(pickRandom(PERSONAL.newBestVoices), { delaySeconds: NEW_BEST_MELODY_SECONDS });
+  vibrate(400);
+
+  byId('over-title').textContent = isNewBest ? 'New best score!' : 'The box is full';
+  byId('final-score').textContent = formatScore(game.score);
+  byId('over-best').textContent = isNewBest ? '' : `Best score: ${formatScore(saved.bestScore)}`;
+  setTimeout(() => overScreen.showModal(), GAME_OVER_SCREEN_DELAY_MS);
+}
+
+function startNewGame() {
+  game = createGame();
+  aimedAtId = null;
+  showScoreAndNext();
+}
+
+// --- Aiming and dropping
+
+function listenToPlayer() {
+  const stage = byId('stage');
+
+  stage.addEventListener('pointerdown', (event) => {
+    stage.setPointerCapture(event.pointerId);
+    aimAt(renderer.worldXFromClientX(event.clientX));
+  });
+  stage.addEventListener('pointermove', (event) => aimAt(renderer.worldXFromClientX(event.clientX)));
+  stage.addEventListener('pointerup', (event) => {
+    if (event.isPrimary) dropFruit();
+  });
+
+  addEventListener('keydown', (event) => {
+    if (document.querySelector('dialog[open]') || event.target.closest('button')) return;
+    if (event.key === 'ArrowLeft') aimAt(aimX - KEYBOARD_STEP);
+    if (event.key === 'ArrowRight') aimAt(aimX + KEYBOARD_STEP);
+    if ((event.key === ' ' || event.key === 'ArrowDown') && !event.repeat) dropFruit();
+    if (event.key === 'Escape') openMenu();
+  });
+
+  addEventListener('pointerdown', sound.unlock, { capture: true });
+  addEventListener('keydown', sound.unlock, { capture: true });
+  addEventListener('resize', renderer.resize);
+}
+
+function aimAt(x) {
+  aimX = clampToBox(x, fruitByNumber(game.heldNumber).radius);
+
+  const landing = game.findLanding(aimX);
+  const landingId = landing.fruit?.id ?? 'floor';
+  if (landingId === aimedAtId || game.readyInMs > 0 || game.isOver) return;
+
+  aimedAtId = landingId;
+  if (isMatch(landing)) return announceMatch(aimX);
+  if (landing.fruit) return sound.aimOverFruit(landing.fruit.number, aimX);
+  sound.aimOverFloor(aimX);
+}
+
+function isMatch(landing) {
+  return landing.fruit?.number === game.heldNumber;
+}
+
+function announceMatch(x) {
+  sound.aimOverMatch(x);
+  vibrate(30);
+}
+
+function dropFruit() {
+  if (!game.drop(aimX)) return;
+  aimedAtId = null;
+  sound.drop(aimX);
+  showScoreAndNext();
+}
+
+function vibrate(pattern) {
+  if (saved.isVibrationOn) navigator.vibrate?.(pattern);
+}
+
+// --- Screens and settings
+
+function listenToScreens() {
+  for (const button of document.querySelectorAll('[data-close]')) {
+    button.addEventListener('click', () => button.closest('dialog').close());
+  }
+
+  startScreen.addEventListener('close', () => PERSONAL.newBestVoices.forEach(sound.loadVoice));
+  overScreen.addEventListener('close', startNewGame);
+  byId('menu-button').addEventListener('click', openMenu);
+  byId('sounds-button').addEventListener('click', openSounds);
+  byId('restart-button').addEventListener('click', restartOnSecondTap);
+
+  byId('sound-toggle').addEventListener('click', () => updateSaved({ isSoundOn: !saved.isSoundOn }));
+  byId('vibration-toggle').addEventListener('click', () => {
+    updateSaved({ isVibrationOn: !saved.isVibrationOn });
+    vibrate(60);
+  });
+  byId('background-toggle').addEventListener('click', () =>
+    updateSaved({ background: saved.background === 'dark' ? 'light' : 'dark' }),
+  );
+  if (!navigator.vibrate) byId('vibration-toggle').hidden = true;
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && !document.querySelector('dialog[open]') && !game.isOver) openMenu();
+  });
+}
+
+function openMenu() {
+  if (game.isOver) return;
+  byId('restart-button').textContent = 'Start over';
+  byId('best-score').textContent = formatScore(saved.bestScore);
+  menuScreen.showModal();
+}
+
+function restartOnSecondTap() {
+  const button = byId('restart-button');
+  if (button.textContent === 'Start over') {
+    button.textContent = 'Tap again to start over';
+    return;
+  }
+  startNewGame();
+  menuScreen.close();
+}
+
+function openSounds() {
+  soundsScreen.showModal();
+  soundsScreen.scrollTop = 0;
+
+  const middle = WORLD_WIDTH / 2;
+  byId('event-sounds').replaceChildren(
+    createSoundButton('Match below you', () => sound.aimOverMatch(middle)),
+    createSoundButton('Box is getting full', () => sound.heartbeat(middle, false)),
+    createSoundButton('Over the line, hurry!', () => sound.heartbeat(middle, true)),
+  );
+
+  const fruitButtons = FRUITS.map((fruit) => {
+    const button = createSoundButton(fruit.name, () => sound.merge(fruit.number, middle));
+    button.prepend(document.createElement('canvas'));
+    return button;
+  });
+  byId('fruit-sounds').replaceChildren(...fruitButtons);
+  fruitButtons.forEach((button, i) => drawFruitIcon(button.firstChild, FRUITS[i].number));
+}
+
+function createSoundButton(label, play) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.append(label);
+  button.addEventListener('click', play);
+  return button;
+}
+
+function updateSaved(changes) {
+  saved = { ...saved, ...changes };
+  save(saved);
+  applySettings();
+}
+
+function applySettings() {
+  sound.setOn(saved.isSoundOn);
+  document.documentElement.dataset.background = saved.background;
+  byId('sound-toggle').lastElementChild.textContent = saved.isSoundOn ? 'On' : 'Off';
+  byId('vibration-toggle').lastElementChild.textContent = saved.isVibrationOn ? 'On' : 'Off';
+  byId('background-toggle').lastElementChild.textContent = saved.background === 'dark' ? 'Black' : 'White';
+}
+
+function showScoreAndNext() {
+  byId('score').textContent = game.score; // no thousands comma, so five digits fit next to the next fruit
+  byId('next-fruit').setAttribute('aria-label', fruitByNumber(game.nextNumber).name);
+  drawFruitIcon(byId('next-fruit'), game.nextNumber);
+}
+
+function formatScore(score) {
+  return score.toLocaleString('en');
+}
+
+// --- Personal touch
+
+function showPersonalTouch() {
+  if (PERSONAL.friendName) byId('start-title').textContent = `Hi ${PERSONAL.friendName}!`;
+  for (const id of ['greeting', 'signature']) {
+    byId(id).textContent = PERSONAL[id];
+    byId(id).hidden = !PERSONAL[id];
+  }
+}
+
+function pickRandom(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+// Makes the game work offline. Embedded previews don't allow it, and the game runs fine without.
+function registerServiceWorker() {
+  try {
+    navigator.serviceWorker?.register('sw.js').catch((error) => console.warn('Offline mode is unavailable', error));
+  } catch (error) {
+    console.warn('Offline mode is unavailable', error);
+  }
+}

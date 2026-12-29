@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en" data-background="dark">
+<head>
+<meta charset="utf-8">
+<title>Watermelon</title>
+<meta name="claude:search" content="A fruit-merging drop game in the style of Suika, made for people with low vision. Drag to aim, let go to drop, and join equal fruits until you make a watermelon. Fruits are large with big numbers and patterns, and sound cues tell you what is below and when the box is filling up.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="menu-button" type="button" aria-label="Pause and menu"></button>
+  <output id="score" aria-label="Score">0</output>
+  <div id="next"><span>Next</span><canvas id="next-fruit"></canvas></div>
+</header>
+
+<main id="stage"><canvas id="box" role="img" aria-label="The fruit box"></canvas></main>
+
+<dialog id="start-screen">
+  <canvas class="hero" id="hero-fruit"></canvas>
+  <h1 id="start-title">Watermelon</h1>
+  <p id="greeting" hidden></p>
+  <p id="signature" hidden></p>
+  <ol>
+    <li>Slide your finger to aim.</li>
+    <li>Let go to drop.</li>
+    <li>Two equal numbers join into the next one.</li>
+  </ol>
+  <button class="primary" data-close autofocus>Play</button>
+</dialog>
+
+<dialog id="menu-screen">
+  <h1>Paused</h1>
+  <p>Best score: <strong id="best-score">0</strong></p>
+  <button class="primary" data-close autofocus>Keep playing</button>
+  <button id="sounds-button" type="button">Fruits and sounds</button>
+  <button class="toggle" id="sound-toggle" type="button">Sound <b></b></button>
+  <button class="toggle" id="vibration-toggle" type="button">Vibration <b></b></button>
+  <button class="toggle" id="background-toggle" type="button">Background <b></b></button>
+  <button id="restart-button" type="button">Start over</button>
+</dialog>
+
+<dialog id="sounds-screen">
+  <h1>Fruits and sounds</h1>
+  <p>Tap one to hear it. Small fruits sound high, big fruits sound low.</p>
+  <button class="primary" data-close autofocus>Back</button>
+  <div id="event-sounds"></div>
+  <div id="fruit-sounds"></div>
+</dialog>
+
+<dialog id="over-screen">
+  <h1 id="over-title">The box is full</h1>
+  <p class="final-score" id="final-score">0</p>
+  <p id="over-best"></p>
+  <button class="primary" data-close autofocus>Play again</button>
+</dialog>
+
+<script src="vendor/matter.min.js"></script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
