@@ -63,12 +63,14 @@ export function createSound() {
     voiceBuffers.set(url, await context.decodeAudioData(await response.arrayBuffer()));
   }
 
+  // Tells whether the recording could be played.
   function playVoice(url, { delaySeconds }) {
-    if (!isOn || !voiceBuffers.has(url)) return;
+    if (!isOn || !voiceBuffers.has(url)) return false;
     const source = context.createBufferSource();
     source.buffer = voiceBuffers.get(url);
     source.connect(output);
     source.start(context.currentTime + delaySeconds);
+    return true;
   }
 
   function playMelody(notesHz, secondsPerNote) {

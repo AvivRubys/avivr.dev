@@ -4,8 +4,16 @@ export const PERSONAL = {
   greeting: '',
   signature: '',
 
-  // Recordings for a new high score, one is picked at random each time. Put .m4a or .mp3 files in the voice
-  // folder and list them here, for example ['voice/new-best-1.m4a', 'voice/new-best-2.m4a'].
-  // Also add them to the list in sw.js, so they play offline.
-  newBestVoices: [],
+  // Recordings for a new high score. The first one plays once, for the very first high score. After that the
+  // others take turns, in this order. Every file here must also be in the list in sw.js, so it plays offline.
+  firstNewBestVoice: 'voice/first.m4a',
+  newBestVoices: [
+    'voice/2.m4a',
+    'voice/3.m4a',
+    'voice/4.m4a',
+    'voice/5.m4a',
+    'voice/6.m4a',
+    'voice/7.m4a',
+    'voice/8.m4a',
+  ],
 };

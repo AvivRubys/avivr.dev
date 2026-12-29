@@ -17,6 +17,14 @@ const FILES = [
   'fonts/atkinson-hyperlegible-next-latin-600-normal.woff2',
   'fonts/atkinson-hyperlegible-next-latin-800-normal.woff2',
   'icons/icon-192.png',
+  'voice/first.m4a',
+  'voice/2.m4a',
+  'voice/3.m4a',
+  'voice/4.m4a',
+  'voice/5.m4a',
+  'voice/6.m4a',
+  'voice/7.m4a',
+  'voice/8.m4a',
 ];
 
 self.addEventListener('install', (event) => {

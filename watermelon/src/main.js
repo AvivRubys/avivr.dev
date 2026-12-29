@@ -114,7 +114,7 @@ function endGame() {
   if (isNewBest) updateSaved({ bestScore: game.score });
 
   sound[isNewBest ? 'newBest' : 'gameOver']();
-  if (isNewBest) sound.playVoice(pickRandom(PERSONAL.newBestVoices), { delaySeconds: NEW_BEST_MELODY_SECONDS });
+  if (isNewBest) playNextVoice();
   vibrate(400);
 
   byId('over-title').textContent = isNewBest ? 'New best score!' : 'The box is full';
@@ -196,7 +196,7 @@ function listenToScreens() {
     button.addEventListener('click', () => button.closest('dialog').close());
   }
 
-  startScreen.addEventListener('close', () => PERSONAL.newBestVoices.forEach(sound.loadVoice));
+  startScreen.addEventListener('close', loadVoices);
   overScreen.addEventListener('close', startNewGame);
   byId('menu-button').addEventListener('click', openMenu);
   byId('sounds-button').addEventListener('click', openSounds);
@@ -296,8 +296,18 @@ function showPersonalTouch() {
   }
 }
 
-function pickRandom(items) {
-  return items[Math.floor(Math.random() * items.length)];
+function loadVoices() {
+  [PERSONAL.firstNewBestVoice, ...PERSONAL.newBestVoices].forEach(sound.loadVoice);
+}
+
+// A recording that couldn't play, because the sound is off, keeps its turn for the next high score.
+function playNextVoice() {
+  const { firstNewBestVoice, newBestVoices } = PERSONAL;
+  const played = saved.newBestVoicesPlayed;
+  const voice = played === 0 ? firstNewBestVoice : newBestVoices[(played - 1) % newBestVoices.length];
+
+  const isPlaying = sound.playVoice(voice, { delaySeconds: NEW_BEST_MELODY_SECONDS });
+  if (isPlaying) updateSaved({ newBestVoicesPlayed: played + 1 });
 }
 
 // Makes the game work offline. Embedded previews don't allow it, and the game runs fine without.
