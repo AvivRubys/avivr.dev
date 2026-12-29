@@ -2,8 +2,8 @@ import { BIGGEST_DROPPABLE_NUMBER, WATERMELON_NUMBER, fruitByNumber } from './fr
 
 const { Engine, Bodies, Body, Composite, Events } = globalThis.Matter;
 
-export const WORLD_WIDTH = 400;
-export const WORLD_HEIGHT = 740;
+export const WORLD_WIDTH = 430;
+export const WORLD_HEIGHT = 620;
 export const LINE_Y = 120;
 export const HELD_Y = 58;
 export const STEP_MS = 1000 / 60;

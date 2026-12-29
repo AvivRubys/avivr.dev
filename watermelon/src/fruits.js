@@ -1,4 +1,4 @@
-// Radii are in world units (the box is 400 wide and 740 high). The biggest fruit is a third of the box's height.
+// Radii are in world units (the box is 430 wide and 620 high). The biggest fruit takes up over half of its width.
 // A sloppy bot still makes it in most games, so re-check that if you change the sizes or how many can drop.
 export const FRUITS = [
   { number: 1, name: 'Blueberry', radius: 31 },
