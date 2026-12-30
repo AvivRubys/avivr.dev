@@ -65,12 +65,17 @@ export function createSound() {
   }
 
   // Stops the recording before it, so two never talk at once. Tells whether the recording could be played.
-  function playVoice(url, { delaySeconds }) {
+  function playVoice(url, { delaySeconds = 0, canInterrupt = true } = {}) {
     if (!isOn || !voiceBuffers.has(url)) return false;
+    if (playingVoice && !canInterrupt) return false;
+
     playingVoice?.stop();
     playingVoice = context.createBufferSource();
     playingVoice.buffer = voiceBuffers.get(url);
     playingVoice.connect(output);
+    playingVoice.onended = ({ target }) => {
+      if (target === playingVoice) playingVoice = null;
+    };
     playingVoice.start(context.currentTime + delaySeconds);
     return true;
   }

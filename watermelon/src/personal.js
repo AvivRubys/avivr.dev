@@ -4,9 +4,15 @@ export const PERSONAL = {
   greeting: '',
   signature: '',
 
-  // Every file here must also be in the list in sw.js, so it plays offline.
+  // Recordings. Every file must also be in the list in sw.js, so it plays offline. Leave one empty to skip it.
   watermelonVoice: 'voice/one-watermelon.m4a', // each time a watermelon is made
   twoWatermelonsVoice: 'voice/two-watermelons.m4a',
+  thirdWatermelonVoice: 'voice/third-watermelon.m4a', // the third one made in a game, instead of watermelonVoice
+  closeCallVoice: 'voice/close-call.m4a', // fruit was over the line for 2 seconds, and then wasn't
+  highScoreVoice: 'voice/1000-points.m4a', // 1000 points, once per game
+  tidyBoxVoice: '', // the box is almost empty after 30 drops, once per game
+  almostBestVoices: ['voice/almost-high-score-1.m4a', 'voice/almost-high-score-2.m4a'], // lost with at least 90% of the best score, they take turns
+  welcomeBackVoice: 'voice/back-after-a-week-away.m4a', // back after a week or more
 
   // Recordings for a new high score. The first one plays once, for the very first high score. After that the
   // others take turns, in this order.

@@ -1,5 +1,6 @@
 import { FRUITS, WATERMELON_NUMBER, fruitByNumber } from './fruits.js';
 import { STEP_MS, WORLD_WIDTH, clampToBox, createGame } from './game.js';
+import { createMilestones } from './milestones.js';
 import { PERSONAL } from './personal.js';
 import { createRenderer, drawFruitIcon } from './renderer.js';
 import { createSound } from './sound.js';
@@ -8,7 +9,10 @@ import { loadSaved, save } from './storage.js';
 const HEARTBEAT_EVERY_MS = { near: 1500, over: 520 };
 const GAME_OVER_SCREEN_DELAY_MS = 1300;
 const NEW_BEST_MELODY_SECONDS = 1.1;
+const GAME_OVER_MELODY_SECONDS = 1.2;
 const WATERMELON_MELODY_SECONDS = 1;
+const ALMOST_BEST_SHARE = 0.9;
+const LONG_AWAY_MS = 7 * 24 * 60 * 60 * 1000;
 const KEYBOARD_STEP = 8;
 const LONGEST_FRAME_MS = 100;
 
@@ -22,6 +26,9 @@ const renderer = createRenderer(byId('box'));
 const sound = createSound();
 let saved = loadSaved();
 let game = createGame();
+let milestones = createMilestones(game);
+let watermelonsMade = 0;
+let voicesOfThisGame = new Set();
 let aimX = WORLD_WIDTH / 2;
 let aimedAtId = null;
 let unspentMs = 0;
@@ -63,7 +70,9 @@ function advance(elapsedMs, now) {
   unspentMs += elapsedMs;
   while (unspentMs >= STEP_MS) {
     unspentMs -= STEP_MS;
-    game.step().forEach(reactTo);
+    const events = game.step();
+    events.forEach(reactTo);
+    if (!game.isOver) celebrateMilestones(milestones.check(events));
   }
   beatHeartWhenInDanger(now);
 }
@@ -89,7 +98,11 @@ function reactTo(event) {
 function celebrateMerge({ number, x, y }) {
   showScoreAndNext();
   renderer.addPop(number, x, y);
-  if (number === WATERMELON_NUMBER) return celebrateWatermelon(PERSONAL.watermelonVoice);
+  if (number === WATERMELON_NUMBER) {
+    watermelonsMade++;
+    const isThird = watermelonsMade === 3 && PERSONAL.thirdWatermelonVoice;
+    return celebrateWatermelon(isThird ? PERSONAL.thirdWatermelonVoice : PERSONAL.watermelonVoice);
+  }
 
   sound.merge(number, x);
   vibrate(25 + number * 8);
@@ -100,6 +113,18 @@ function celebrateWatermelon(voice) {
   sound.watermelon();
   sound.playVoice(voice, { delaySeconds: WATERMELON_MELODY_SECONDS });
   vibrate([120, 60, 120, 60, 300]);
+}
+
+// These wait until no other recording is playing. A close call is old news by then, so that one is skipped.
+function celebrateMilestones({ isCloseCall, hasHighScore, isBoxTidy }) {
+  if (isCloseCall) sound.playVoice(PERSONAL.closeCallVoice, { canInterrupt: false });
+  if (hasHighScore) playOncePerGame(PERSONAL.highScoreVoice);
+  if (isBoxTidy) playOncePerGame(PERSONAL.tidyBoxVoice);
+}
+
+function playOncePerGame(voice) {
+  if (voicesOfThisGame.has(voice)) return;
+  if (sound.playVoice(voice, { canInterrupt: false })) voicesOfThisGame.add(voice);
 }
 
 function beatHeartWhenInDanger(now) {
@@ -113,10 +138,12 @@ function beatHeartWhenInDanger(now) {
 
 function endGame() {
   const isNewBest = game.score > saved.bestScore;
+  const isAlmostBest = !isNewBest && game.score >= saved.bestScore * ALMOST_BEST_SHARE;
   if (isNewBest) updateSaved({ bestScore: game.score });
 
   sound[isNewBest ? 'newBest' : 'gameOver']();
   if (isNewBest) playNextVoice();
+  if (isAlmostBest) playNextAlmostBestVoice();
   vibrate(400);
 
   byId('over-title').textContent = isNewBest ? 'New best score!' : 'The box is full';
@@ -127,6 +154,9 @@ function endGame() {
 
 function startNewGame() {
   game = createGame();
+  milestones = createMilestones(game);
+  watermelonsMade = 0;
+  voicesOfThisGame = new Set();
   aimedAtId = null;
   showScoreAndNext();
 }
@@ -198,7 +228,7 @@ function listenToScreens() {
     button.addEventListener('click', () => button.closest('dialog').close());
   }
 
-  startScreen.addEventListener('close', loadVoices);
+  startScreen.addEventListener('close', welcomePlayer);
   overScreen.addEventListener('close', startNewGame);
   byId('menu-button').addEventListener('click', openMenu);
   byId('sounds-button').addEventListener('click', openSounds);
@@ -215,6 +245,7 @@ function listenToScreens() {
   if (!navigator.vibrate) byId('vibration-toggle').hidden = true;
 
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden && !startScreen.open) updateSaved({ lastPlayedAt: Date.now() });
     if (document.hidden && !document.querySelector('dialog[open]') && !game.isOver) openMenu();
   });
 }
@@ -298,9 +329,29 @@ function showPersonalTouch() {
   }
 }
 
+async function welcomePlayer() {
+  const { lastPlayedAt } = saved;
+  updateSaved({ lastPlayedAt: Date.now() });
+  await loadVoices();
+
+  const wasLongAway = lastPlayedAt !== null && Date.now() - lastPlayedAt >= LONG_AWAY_MS;
+  if (wasLongAway) sound.playVoice(PERSONAL.welcomeBackVoice, { canInterrupt: false });
+}
+
 function loadVoices() {
-  const { watermelonVoice, twoWatermelonsVoice, firstNewBestVoice, newBestVoices } = PERSONAL;
-  [watermelonVoice, twoWatermelonsVoice, firstNewBestVoice, ...newBestVoices].forEach(sound.loadVoice);
+  const voices = [
+    PERSONAL.watermelonVoice,
+    PERSONAL.twoWatermelonsVoice,
+    PERSONAL.thirdWatermelonVoice,
+    PERSONAL.closeCallVoice,
+    PERSONAL.highScoreVoice,
+    PERSONAL.tidyBoxVoice,
+    PERSONAL.welcomeBackVoice,
+    PERSONAL.firstNewBestVoice,
+    ...PERSONAL.newBestVoices,
+    ...PERSONAL.almostBestVoices,
+  ];
+  return Promise.all(voices.filter(Boolean).map(sound.loadVoice));
 }
 
 // A recording that couldn't play, because the sound is off, keeps its turn for the next high score.
@@ -311,6 +362,15 @@ function playNextVoice() {
 
   const isPlaying = sound.playVoice(voice, { delaySeconds: NEW_BEST_MELODY_SECONDS });
   if (isPlaying) updateSaved({ newBestVoicesPlayed: played + 1 });
+}
+
+function playNextAlmostBestVoice() {
+  const { almostBestVoices } = PERSONAL;
+  const played = saved.almostBestVoicesPlayed;
+  const voice = almostBestVoices[played % almostBestVoices.length];
+
+  const isPlaying = sound.playVoice(voice, { delaySeconds: GAME_OVER_MELODY_SECONDS });
+  if (isPlaying) updateSaved({ almostBestVoicesPlayed: played + 1 });
 }
 
 // Makes the game work offline. Embedded previews don't allow it, and the game runs fine without.
