@@ -10,6 +10,7 @@ export function createSound() {
   let output = null;
   let isOn = true;
   const voiceBuffers = new Map();
+  let playingVoice = null;
 
   return {
     setOn: (on) => (isOn = on),
@@ -63,13 +64,14 @@ export function createSound() {
     voiceBuffers.set(url, await context.decodeAudioData(await response.arrayBuffer()));
   }
 
-  // Tells whether the recording could be played.
+  // Stops the recording before it, so two never talk at once. Tells whether the recording could be played.
   function playVoice(url, { delaySeconds }) {
     if (!isOn || !voiceBuffers.has(url)) return false;
-    const source = context.createBufferSource();
-    source.buffer = voiceBuffers.get(url);
-    source.connect(output);
-    source.start(context.currentTime + delaySeconds);
+    playingVoice?.stop();
+    playingVoice = context.createBufferSource();
+    playingVoice.buffer = voiceBuffers.get(url);
+    playingVoice.connect(output);
+    playingVoice.start(context.currentTime + delaySeconds);
     return true;
   }
 

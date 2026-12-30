@@ -8,6 +8,7 @@ import { loadSaved, save } from './storage.js';
 const HEARTBEAT_EVERY_MS = { near: 1500, over: 520 };
 const GAME_OVER_SCREEN_DELAY_MS = 1300;
 const NEW_BEST_MELODY_SECONDS = 1.1;
+const WATERMELON_MELODY_SECONDS = 1;
 const KEYBOARD_STEP = 8;
 const LONGEST_FRAME_MS = 100;
 
@@ -79,7 +80,7 @@ function reactTo(event) {
       return celebrateMerge(event);
     case 'vanish':
       renderer.addPop(WATERMELON_NUMBER, event.x, event.y);
-      return celebrateWatermelon();
+      return celebrateWatermelon(PERSONAL.twoWatermelonsVoice);
     case 'over':
       return endGame();
   }
@@ -88,15 +89,16 @@ function reactTo(event) {
 function celebrateMerge({ number, x, y }) {
   showScoreAndNext();
   renderer.addPop(number, x, y);
-  if (number === WATERMELON_NUMBER) return celebrateWatermelon();
+  if (number === WATERMELON_NUMBER) return celebrateWatermelon(PERSONAL.watermelonVoice);
 
   sound.merge(number, x);
   vibrate(25 + number * 8);
 }
 
-function celebrateWatermelon() {
+function celebrateWatermelon(voice) {
   showScoreAndNext();
   sound.watermelon();
+  sound.playVoice(voice, { delaySeconds: WATERMELON_MELODY_SECONDS });
   vibrate([120, 60, 120, 60, 300]);
 }
 
@@ -297,7 +299,8 @@ function showPersonalTouch() {
 }
 
 function loadVoices() {
-  [PERSONAL.firstNewBestVoice, ...PERSONAL.newBestVoices].forEach(sound.loadVoice);
+  const { watermelonVoice, twoWatermelonsVoice, firstNewBestVoice, newBestVoices } = PERSONAL;
+  [watermelonVoice, twoWatermelonsVoice, firstNewBestVoice, ...newBestVoices].forEach(sound.loadVoice);
 }
 
 // A recording that couldn't play, because the sound is off, keeps its turn for the next high score.

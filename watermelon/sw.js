@@ -17,6 +17,8 @@ const FILES = [
   'fonts/atkinson-hyperlegible-next-latin-600-normal.woff2',
   'fonts/atkinson-hyperlegible-next-latin-800-normal.woff2',
   'icons/icon-192.png',
+  'voice/one-watermelon.m4a',
+  'voice/two-watermelons.m4a',
   'voice/first.m4a',
   'voice/2.m4a',
   'voice/3.m4a',
