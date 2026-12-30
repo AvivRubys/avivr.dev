@@ -4,7 +4,7 @@ export const FRUITS = [
   { number: 1, name: 'Blueberry', radius: 31 },
   { number: 2, name: 'Cherry', radius: 38 },
   { number: 3, name: 'Lemon', radius: 46 },
-  { number: 4, name: 'Kiwi', radius: 56 },
+  { number: 4, name: 'Pomegranate', radius: 56 },
   { number: 5, name: 'Orange', radius: 68 },
   { number: 6, name: 'Coconut', radius: 83 },
   { number: 7, name: 'Pineapple', radius: 101 },

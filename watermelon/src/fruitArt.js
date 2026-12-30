@@ -12,7 +12,7 @@ const ART = {
   1: { drawBehind: drawBlueberryCrown, drawBody: drawBlueberry, isShiny: true, overhang: 0.42 },
   2: { drawBehind: drawCherryStem, drawBody: drawCherry, isShiny: true, overhang: 0.6 },
   3: { drawBody: drawLemon, traceShape: traceLemon, isShiny: true, overhang: 0.5 },
-  4: { drawBody: drawKiwiSlice },
+  4: { drawBehind: drawPomegranateCrown, drawBody: drawPomegranateHalf, overhang: 0.4 },
   5: { drawBody: drawOrangeSlice },
   6: { drawBody: drawCoconutHalf },
   7: { drawBehind: drawPineappleCrown, drawBody: drawPineapple, isShiny: true, overhang: 0.5 },
@@ -31,6 +31,7 @@ const HOLES_IN_DIGITS = {
 const LEAF = '#3fbf55';
 const LEAF_DARK = '#1f8a3f';
 const STEM = '#a8743a';
+const POMEGRANATE = '#c4127a';
 
 const spritesByKey = new Map();
 
@@ -175,12 +176,19 @@ function drawLemon(ctx) {
   for (const [x, y] of pores) fillCircle(ctx, x, y, 0.055, '#c99a00');
 }
 
-function drawKiwiSlice(ctx) {
-  fillAll(ctx, '#8a5a2b');
-  fillCircle(ctx, 0, 0, 0.8, '#8fdc2c');
-  repeatAround(ctx, 14, () => strokeLine(ctx, 0, -0.4, 0, -0.74, 0.05, '#c9f27a'));
-  fillEllipse(ctx, 0, 0, 0.42, 0.36, 0, '#f6f9dc');
-  repeatAround(ctx, 14, () => fillEllipse(ctx, 0.1, -0.62, 0.045, 0.09, 0, '#14210a'));
+function drawPomegranateCrown(ctx, edgeWidth) {
+  const spikes = [[-0.26, -0.8], [-0.44, -1.36], [-0.16, -1.16], [0, -1.4], [0.16, -1.16], [0.44, -1.36], [0.26, -0.8]];
+  drawSticker(ctx, edgeWidth, POMEGRANATE, () => tracePolygon(ctx, spikes));
+}
+
+// Magenta rather than red, so it doesn't look like the cherry.
+function drawPomegranateHalf(ctx) {
+  fillAll(ctx, POMEGRANATE);
+  fillCircle(ctx, 0, 0, 0.8, '#ffeccf');
+  repeatAround(ctx, 10, () => {
+    fillEllipse(ctx, 0, -0.54, 0.155, 0.2, 0, POMEGRANATE);
+    fillEllipse(ctx, -0.05, -0.62, 0.035, 0.055, 0, '#ffb3dc');
+  });
 }
 
 function drawOrangeSlice(ctx) {
