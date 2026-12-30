@@ -8,6 +8,7 @@ export const LINE_Y = 120;
 export const HELD_Y = 58;
 export const STEP_MS = 1000 / 60;
 
+const TWO_WATERMELONS_BONUS = 100;
 const NEXT_FRUIT_DELAY_MS = 550;
 const OVER_LINE_LIMIT_MS = 3000;
 const OVER_LINE_GRACE_MS = 300;
@@ -140,6 +141,7 @@ export function createGame({ random = Math.random } = {}) {
       const y = (bodyA.position.y + bodyB.position.y) / 2;
 
       if (a.number === WATERMELON_NUMBER) {
+        game.score += TWO_WATERMELONS_BONUS;
         events.push({ type: 'vanish', x, y });
         continue;
       }
