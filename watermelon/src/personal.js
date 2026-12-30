@@ -11,7 +11,8 @@ export const PERSONAL = {
   closeCallVoice: 'voice/close-call.m4a', // fruit was over the line for 2 seconds, and then wasn't
   highScoreVoice: 'voice/1000-points.m4a', // 1000 points, once per game
   tidyBoxVoice: '', // the box is almost empty after 30 drops, once per game
-  almostBestVoices: ['voice/almost-high-score-1.m4a', 'voice/almost-high-score-2.m4a'], // lost with at least 90% of the best score, they take turns
+  // Lost with at least 90% of the best score. They take turns.
+  almostBestVoices: ['voice/almost-high-score-1.m4a', 'voice/almost-high-score-2.m4a'],
   welcomeBackVoice: 'voice/back-after-a-week-away.m4a', // back after a week or more
 
   // Recordings for a new high score. The first one plays once, for the very first high score. After that the
