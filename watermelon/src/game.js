@@ -1,9 +1,9 @@
-import { BIGGEST_DROPPABLE_NUMBER, WATERMELON_NUMBER, fruitByNumber } from './fruits.js';
+import { DROPPABLE_NUMBERS, WATERMELON_NUMBER, fruitByNumber } from './fruits.js';
 
 const { Engine, Bodies, Body, Composite, Events } = globalThis.Matter;
 
 export const WORLD_WIDTH = 430;
-export const WORLD_HEIGHT = 620;
+export const WORLD_HEIGHT = 580;
 export const LINE_Y = 120;
 export const HELD_Y = 58;
 export const STEP_MS = 1000 / 60;
@@ -66,7 +66,7 @@ export function createGame({ random = Math.random } = {}) {
   return game;
 
   function randomNumber() {
-    return 1 + Math.floor(random() * BIGGEST_DROPPABLE_NUMBER);
+    return DROPPABLE_NUMBERS[Math.floor(random() * DROPPABLE_NUMBERS.length)];
   }
 
   function addFruit(number, x, y, { hasLanded = false } = {}) {
