@@ -5,6 +5,7 @@ import { PERSONAL } from './personal.js';
 import { createRenderer, drawFruitIcon } from './renderer.js';
 import { createSound } from './sound.js';
 import { loadSaved, save } from './storage.js';
+import { VOICE_FILES, listUnlockedVoices, pickVoice } from './voices.js';
 
 const HEARTBEAT_EVERY_MS = { near: 1500, over: 520 };
 const GAME_OVER_SCREEN_DELAY_MS = 1300;
@@ -20,6 +21,7 @@ const byId = (id) => document.getElementById(id);
 const startScreen = byId('start-screen');
 const menuScreen = byId('menu-screen');
 const soundsScreen = byId('sounds-screen');
+const voicesScreen = byId('voices-screen');
 const overScreen = byId('over-screen');
 
 const renderer = createRenderer(byId('box'));
@@ -28,7 +30,7 @@ let saved = loadSaved();
 let game = createGame();
 let milestones = createMilestones(game);
 let watermelonsMade = 0;
-let voicesOfThisGame = new Set();
+let hasCelebratedHighScore = false;
 let aimX = WORLD_WIDTH / 2;
 let aimedAtId = null;
 let unspentMs = 0;
@@ -38,6 +40,7 @@ let lastHeartbeatAt = 0;
 await document.fonts.load('800 40px "Atkinson Hyperlegible Next"');
 applySettings();
 showPersonalTouch();
+showVoiceCount();
 listenToPlayer();
 listenToScreens();
 registerServiceWorker();
@@ -70,9 +73,8 @@ function advance(elapsedMs, now) {
   unspentMs += elapsedMs;
   while (unspentMs >= STEP_MS) {
     unspentMs -= STEP_MS;
-    const events = game.step();
-    events.forEach(reactTo);
-    if (!game.isOver) celebrateMilestones(milestones.check(events));
+    game.step().forEach(reactTo);
+    if (!game.isOver) celebrateMilestones(milestones.check());
   }
   beatHeartWhenInDanger(now);
 }
@@ -89,7 +91,7 @@ function reactTo(event) {
       return celebrateMerge(event);
     case 'vanish':
       renderer.addPop(WATERMELON_NUMBER, event.x, event.y);
-      return celebrateWatermelon(PERSONAL.twoWatermelonsVoice);
+      return celebrateWatermelon('twoWatermelons');
     case 'over':
       return endGame();
   }
@@ -100,31 +102,26 @@ function celebrateMerge({ number, x, y }) {
   renderer.addPop(number, x, y);
   if (number === WATERMELON_NUMBER) {
     watermelonsMade++;
-    const isThird = watermelonsMade === 3 && PERSONAL.thirdWatermelonVoice;
-    return celebrateWatermelon(isThird ? PERSONAL.thirdWatermelonVoice : PERSONAL.watermelonVoice);
+    return celebrateWatermelon(watermelonsMade === 3 ? 'thirdWatermelon' : 'watermelon');
   }
 
   sound.merge(number, x);
   vibrate(25 + number * 8);
 }
 
-function celebrateWatermelon(voice) {
+function celebrateWatermelon(moment) {
   showScoreAndNext();
   sound.watermelon();
-  sound.playVoice(voice, { delaySeconds: WATERMELON_MELODY_SECONDS });
+  celebrateWithVoice(moment, { delaySeconds: WATERMELON_MELODY_SECONDS });
   vibrate([120, 60, 120, 60, 300]);
 }
 
 // These wait until no other recording is playing. A close call is old news by then, so that one is skipped.
-function celebrateMilestones({ isCloseCall, hasHighScore, isBoxTidy }) {
-  if (isCloseCall) sound.playVoice(PERSONAL.closeCallVoice, { canInterrupt: false });
-  if (hasHighScore) playOncePerGame(PERSONAL.highScoreVoice);
-  if (isBoxTidy) playOncePerGame(PERSONAL.tidyBoxVoice);
-}
-
-function playOncePerGame(voice) {
-  if (voicesOfThisGame.has(voice)) return;
-  if (sound.playVoice(voice, { canInterrupt: false })) voicesOfThisGame.add(voice);
+function celebrateMilestones({ isCloseCall, hasHighScore }) {
+  if (isCloseCall) celebrateWithVoice('closeCall', { canInterrupt: false });
+  if (hasHighScore && !hasCelebratedHighScore) {
+    hasCelebratedHighScore = celebrateWithVoice('highScore', { canInterrupt: false });
+  }
 }
 
 function beatHeartWhenInDanger(now) {
@@ -142,8 +139,8 @@ function endGame() {
   if (isNewBest) updateSaved({ bestScore: game.score });
 
   sound[isNewBest ? 'newBest' : 'gameOver']();
-  if (isNewBest) playNextVoice();
-  if (isAlmostBest) playNextAlmostBestVoice();
+  if (isNewBest) celebrateWithVoice('newBest', { delaySeconds: NEW_BEST_MELODY_SECONDS });
+  if (isAlmostBest) celebrateWithVoice('almostBest', { delaySeconds: GAME_OVER_MELODY_SECONDS });
   vibrate(400);
 
   byId('over-title').textContent = isNewBest ? 'New best score!' : 'The box is full';
@@ -156,7 +153,7 @@ function startNewGame() {
   game = createGame();
   milestones = createMilestones(game);
   watermelonsMade = 0;
-  voicesOfThisGame = new Set();
+  hasCelebratedHighScore = false;
   aimedAtId = null;
   showScoreAndNext();
 }
@@ -229,7 +226,9 @@ function listenToScreens() {
   }
 
   startScreen.addEventListener('close', welcomePlayer);
+  voicesScreen.addEventListener('close', sound.stopVoice);
   overScreen.addEventListener('close', startNewGame);
+  byId('voices-button').addEventListener('click', openVoices);
   byId('menu-button').addEventListener('click', openMenu);
   byId('sounds-button').addEventListener('click', openSounds);
   byId('restart-button').addEventListener('click', restartOnSecondTap);
@@ -335,42 +334,41 @@ async function welcomePlayer() {
   await loadVoices();
 
   const wasLongAway = lastPlayedAt !== null && Date.now() - lastPlayedAt >= LONG_AWAY_MS;
-  if (wasLongAway) sound.playVoice(PERSONAL.welcomeBackVoice, { canInterrupt: false });
+  if (wasLongAway) celebrateWithVoice('longAway', { canInterrupt: false });
 }
 
 function loadVoices() {
-  const voices = [
-    PERSONAL.watermelonVoice,
-    PERSONAL.twoWatermelonsVoice,
-    PERSONAL.thirdWatermelonVoice,
-    PERSONAL.closeCallVoice,
-    PERSONAL.highScoreVoice,
-    PERSONAL.tidyBoxVoice,
-    PERSONAL.welcomeBackVoice,
-    PERSONAL.firstNewBestVoice,
-    ...PERSONAL.newBestVoices,
-    ...PERSONAL.almostBestVoices,
-  ];
-  return Promise.all(voices.filter(Boolean).map(sound.loadVoice));
+  return Promise.all(VOICE_FILES.map(sound.loadVoice));
 }
 
-// A recording that couldn't play, because the sound is off, keeps its turn for the next high score.
-function playNextVoice() {
-  const { firstNewBestVoice, newBestVoices } = PERSONAL;
-  const played = saved.newBestVoicesPlayed;
-  const voice = played === 0 ? firstNewBestVoice : newBestVoices[(played - 1) % newBestVoices.length];
+// Plays a recording for this moment, which also unlocks it in the list of voice lines.
+function celebrateWithVoice(moment, options) {
+  const file = pickVoice(moment, saved.unlockedVoices);
+  if (!sound.playVoice(file, options)) return false;
 
-  const isPlaying = sound.playVoice(voice, { delaySeconds: NEW_BEST_MELODY_SECONDS });
-  if (isPlaying) updateSaved({ newBestVoicesPlayed: played + 1 });
+  if (!saved.unlockedVoices[file]) {
+    updateSaved({ unlockedVoices: { ...saved.unlockedVoices, [file]: Date.now() } });
+    showVoiceCount();
+  }
+  return true;
 }
 
-function playNextAlmostBestVoice() {
-  const { almostBestVoices } = PERSONAL;
-  const played = saved.almostBestVoicesPlayed;
-  const voice = almostBestVoices[played % almostBestVoices.length];
+function showVoiceCount() {
+  const count = `${listUnlockedVoices(saved.unlockedVoices).length}/${VOICE_FILES.length}`;
+  byId('voices-count').textContent = count;
+  byId('voices-button').setAttribute('aria-label', `Voice lines, ${count} unlocked`);
+  byId('voices-title').textContent = `${count} voice lines unlocked!`;
+}
 
-  const isPlaying = sound.playVoice(voice, { delaySeconds: GAME_OVER_MELODY_SECONDS });
-  if (isPlaying) updateSaved({ almostBestVoicesPlayed: played + 1 });
+function openVoices() {
+  if (game.isOver) return;
+  const unlocked = listUnlockedVoices(saved.unlockedVoices);
+  byId('voices-hint').hidden = unlocked.length > 0;
+  byId('voice-list').replaceChildren(
+    ...unlocked.map(({ title, file }) => createSoundButton(title, () => sound.playVoice(file, { evenWhenOff: true }))),
+  );
+  voicesScreen.showModal();
+  voicesScreen.scrollTop = 0;
 }
 
 // Makes the game work offline. Embedded previews don't allow it, and the game runs fine without.

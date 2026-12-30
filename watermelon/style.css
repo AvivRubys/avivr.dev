@@ -80,6 +80,8 @@ button {
   font-weight: 800;
   text-align: left;
 }
+#voices-button { display: flex; align-items: center; gap: 0.4rem; flex: none; align-self: start; width: auto; min-height: 2.8rem; margin: 0.2rem 0.5rem; padding: 0 0.7rem; }
+#voices-button svg { width: 1.6rem; height: 1.6rem; fill: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-size: 2rem; min-height: 4.4rem; }
 button:focus-visible { outline: 0.25rem solid var(--accent); outline-offset: 0.2rem; }
 button.primary:focus-visible { outline-color: var(--ink); }
@@ -106,6 +108,8 @@ li::marker { font-weight: 800; color: var(--accent); }
 #start-screen .primary, #over-screen .primary { margin-top: auto; position: sticky; bottom: 0; }
 .final-score { font-size: 4.6rem; font-weight: 800; line-height: 1; color: var(--accent); }
 
-#event-sounds, #fruit-sounds { display: flex; flex-direction: column; gap: 0.6rem; }
+#event-sounds, #fruit-sounds, #voice-list { display: flex; flex-direction: column; gap: 0.6rem; }
 #fruit-sounds button { display: flex; align-items: center; gap: 0.8rem; }
+#voice-list button { display: flex; align-items: center; gap: 0.9rem; }
+#voice-list button::before { content: ''; flex: none; border: solid transparent; border-width: 0.8rem 0 0.8rem 1.3rem; border-left-color: var(--accent); }
 #fruit-sounds canvas { width: 4rem; height: 4rem; flex: none; }

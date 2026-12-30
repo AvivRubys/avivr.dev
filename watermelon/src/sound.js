@@ -17,6 +17,7 @@ export function createSound() {
     unlock,
     loadVoice,
     playVoice,
+    stopVoice,
 
     fruitReady: (number) => pluck(noteOf(number), { gain: 0.6 }),
 
@@ -65,11 +66,11 @@ export function createSound() {
   }
 
   // Stops the recording before it, so two never talk at once. Tells whether the recording could be played.
-  function playVoice(url, { delaySeconds = 0, canInterrupt = true } = {}) {
-    if (!isOn || !voiceBuffers.has(url)) return false;
+  function playVoice(url, { delaySeconds = 0, canInterrupt = true, evenWhenOff = false } = {}) {
+    if ((!isOn && !evenWhenOff) || !voiceBuffers.has(url)) return false;
     if (playingVoice && !canInterrupt) return false;
 
-    playingVoice?.stop();
+    stopVoice();
     playingVoice = context.createBufferSource();
     playingVoice.buffer = voiceBuffers.get(url);
     playingVoice.connect(output);
@@ -78,6 +79,11 @@ export function createSound() {
     };
     playingVoice.start(context.currentTime + delaySeconds);
     return true;
+  }
+
+  function stopVoice() {
+    playingVoice?.stop();
+    playingVoice = null;
   }
 
   function playMelody(notesHz, secondsPerNote) {

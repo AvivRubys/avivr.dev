@@ -15,6 +15,7 @@ const FILES = [
   'src/sound.js',
   'src/storage.js',
   'src/personal.js',
+  'src/voices.js',
   'fonts/atkinson-hyperlegible-next-latin-600-normal.woff2',
   'fonts/atkinson-hyperlegible-next-latin-800-normal.woff2',
   'icons/icon-192.png',

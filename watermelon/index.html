@@ -20,6 +20,11 @@
   <div id="next"><span>Next</span><canvas id="next-fruit"></canvas></div>
 </header>
 
+<button id="voices-button" type="button">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.5l3.2 6.9 7.5.9-5.6 5.1 1.5 7.4L12 18.1l-6.6 3.7 1.5-7.4L1.3 9.3l7.5-.9z"/></svg>
+  <span id="voices-count"></span>
+</button>
+
 <main id="stage"><canvas id="box" role="img" aria-label="The fruit box"></canvas></main>
 
 <dialog id="start-screen">
@@ -52,6 +57,13 @@
   <button class="primary" data-close autofocus>Back</button>
   <div id="event-sounds"></div>
   <div id="fruit-sounds"></div>
+</dialog>
+
+<dialog id="voices-screen">
+  <h1 id="voices-title"></h1>
+  <p id="voices-hint">Keep playing to unlock the first one.</p>
+  <button class="primary" data-close autofocus>Back</button>
+  <div id="voice-list"></div>
 </dialog>
 
 <dialog id="over-screen">

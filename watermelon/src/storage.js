@@ -2,8 +2,7 @@ const KEY = 'watermelon-8-fruits'; // scores from the version with 11 fruits can
 
 const DEFAULTS = {
   bestScore: 0,
-  newBestVoicesPlayed: 0,
-  almostBestVoicesPlayed: 0,
+  unlockedVoices: {},
   lastPlayedAt: null,
   isSoundOn: true,
   isVibrationOn: true,
